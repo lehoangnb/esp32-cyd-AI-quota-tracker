@@ -4,6 +4,7 @@
 #include "ui_auth.h"
 #include "../display/display.h"
 #include "../display/display_port.h"
+#include "../web/web_auth.h"
 
 #include <Arduino.h>
 #include <ArduinoJson.h>
@@ -21,6 +22,8 @@ struct {
   lv_obj_t* bri_val;
   lv_obj_t* ap_ssid;
   char      qr_text[80];
+  lv_obj_t* pw_lbl;
+  uint32_t  pw_armed;       // millis() of the first tap, 0 = idle
 } W;
 
 void set_qr(const char* txt) {
@@ -58,6 +61,18 @@ void refresh_cb(lv_event_t*) {
 }
 
 void calib_cb(lv_event_t*) { ui_request_calibration(); }
+
+// Recovery for a forgotten WebUI password: physical access, two taps to confirm.
+void pw_reset_cb(lv_event_t*) {
+  if (!W.pw_armed) {
+    W.pw_armed = millis() | 1;
+    ui_set_text(W.pw_lbl, "Confirm?");
+    return;
+  }
+  W.pw_armed = 0;
+  web_auth_reset();
+  ui_set_text(W.pw_lbl, "Cleared");
+}
 
 lv_obj_t* make_btn(lv_obj_t* parent, const char* txt, lv_coord_t x, lv_coord_t y, lv_coord_t w, lv_event_cb_t cb) {
   lv_obj_t* b = lv_btn_create(parent);
@@ -147,8 +162,8 @@ void build_normal(lv_obj_t* scr) {
 
   make_btn(c, LV_SYMBOL_REFRESH "  Refresh now", 12, 46, 150, refresh_cb);
   if (display_touch_is_resistive()) make_btn(c, LV_SYMBOL_EDIT "  Calibrate touch", 172, 46, 170, calib_cb);
-  l = ui_label(c, FONT_12, C_MUTED, "aiq.local");
-  lv_obj_align(l, LV_ALIGN_TOP_RIGHT, -12, 55);
+  lv_obj_t* pw = make_btn(c, "Reset pwd", 352, 46, 100, pw_reset_cb);
+  W.pw_lbl = lv_obj_get_child(pw, 0);
 }
 }  // namespace
 
@@ -211,6 +226,10 @@ void page_system_update(uint32_t dirty) {
   }
 
   if (dirty & DIRTY_TICK) {
+    if (W.pw_armed && millis() - W.pw_armed > 4000) {
+      W.pw_armed = 0;
+      ui_set_text(W.pw_lbl, "Reset pwd");
+    }
     const uint32_t up = millis() / 1000;
     char d[24];
     fmt_dur(d, sizeof(d), (int32_t)up);

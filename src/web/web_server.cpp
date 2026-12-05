@@ -2,6 +2,7 @@
 // AppState/config under state_lock() and never block; long work is delegated via request flags.
 #include "web_server.h"
 #include "ota.h"
+#include "web_auth.h"
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include <ESPAsyncWebServer.h>
@@ -42,7 +43,7 @@ static void send_err(AsyncWebServerRequest* req, int code, const char* msg) {
   send_json(req, code, d);
 }
 
-// X-API-Key check (only when config api_key is set). Sends 401 and returns false on mismatch.
+// X-API-Key check for the bridge push (only when config api_key is set). Sends 401 and returns false on mismatch.
 static bool check_key(AsyncWebServerRequest* req) {
   String key;
   {
@@ -89,6 +90,7 @@ static void put_num1(JsonObject o, const char* k, float v) {   // NaN -> null, e
 static void quota_to_json(JsonObject o, const QuotaData& q, const ProviderCfg& c, Provider p) {
   o["enabled"] = c.enabled;
   o["mode"] = prov_mode_name(c.mode);
+  o["interval_min"] = c.interval_min;
   AuthState as = g_state.auth[p].state;
   o["auth"] = as == AUTH_S_REFRESHING ? "ok" : auth_state_name(as);
   o["ok"] = q.ok;
@@ -167,6 +169,9 @@ static void h_status(AsyncWebServerRequest* req) {
       o["sunrise"] = dd.sunrise;
       o["sunset"] = dd.sunset;
     }
+    JsonObject al = d["alerts"].to<JsonObject>();
+    al["warn_pct"] = c.warn_pct;
+    al["crit_pct"] = c.crit_pct;
     quota_to_json(d["claude"].to<JsonObject>(), g_state.quota[PROV_CLAUDE], c.claude, PROV_CLAUDE);
     quota_to_json(d["codex"].to<JsonObject>(), g_state.quota[PROV_CODEX], c.codex, PROV_CODEX);
   }
@@ -201,13 +206,14 @@ static void h_history(AsyncWebServerRequest* req) {
 }
 
 static void h_config_get(AsyncWebServerRequest* req) {
+  if (!web_auth_require(req)) return;
   JsonDocument d;
   config_to_json(d, true);
   send_json(req, 200, d);
 }
 
 static void h_config_post(AsyncWebServerRequest* req) {
-  if (!check_key(req)) return;
+  if (!web_auth_require(req)) return;
   JsonDocument in;
   if (!parse_body(req, in)) return;
   bool reboot = config_merge_json(in.as<JsonVariantConst>());
@@ -229,32 +235,34 @@ static void h_push(AsyncWebServerRequest* req) {
 }
 
 static void h_refresh(AsyncWebServerRequest* req) {
-  if (!check_key(req)) return;
+  if (!web_auth_require(req)) return;
   g_state.req_refresh = true;
   send_ok(req);
 }
 
 static void h_reboot(AsyncWebServerRequest* req) {
-  if (!check_key(req)) return;
+  if (!web_auth_require(req)) return;
   g_state.req_reboot = true;      // main loop restarts ~1 s later so this response gets out
   send_ok(req);
 }
 
 static void h_factory(AsyncWebServerRequest* req) {
-  if (!check_key(req)) return;
+  if (!web_auth_require(req)) return;
   config_factory_reset();
-  ota_password_clear();
+  web_auth_reset();
   g_state.req_reboot = true;
   send_ok(req);
 }
 
 static void h_scan(AsyncWebServerRequest* req) {
+  if (!web_auth_require(req)) return;
   JsonDocument d;
   wifi_scan_json(d);
   send_json(req, 200, d);
 }
 
 static void h_auth_status(AsyncWebServerRequest* req) {
+  if (!web_auth_require(req)) return;
   JsonDocument d; auth_status_json(d); send_json(req, 200, d);
 }
 
@@ -266,17 +274,17 @@ static bool auth_device_mode(AsyncWebServerRequest* req, Provider p) {
   send_err(req, 500, "config save failed"); return false;
 }
 static void h_auth_codex_start(AsyncWebServerRequest* req) {
-  if (!check_key(req) || !auth_device_mode(req, PROV_CODEX)) return;
+  if (!web_auth_require(req) || !auth_device_mode(req, PROV_CODEX)) return;
   auth_start_codex(); send_ok(req);
 }
 static void h_auth_claude_start(AsyncWebServerRequest* req) {
-  if (!check_key(req) || !auth_device_mode(req, PROV_CLAUDE)) return;
+  if (!web_auth_require(req) || !auth_device_mode(req, PROV_CLAUDE)) return;
   String url;
   if (!auth_start_claude(url)) { send_err(req, 500, "PKCE failed"); return; }
   JsonDocument d; d["ok"] = true; d["authorize_url"] = url; send_json(req, 200, d);
 }
 static void h_auth_claude_finish(AsyncWebServerRequest* req) {
-  if (!check_key(req)) return;
+  if (!web_auth_require(req)) return;
   JsonDocument d; if (!parse_body(req, d)) return;
   if (!d["code"].is<const char*>() || strlen(d["code"].as<const char*>()) > 2200) {
     send_err(req, 400, "invalid code"); return;
@@ -286,7 +294,7 @@ static void h_auth_claude_finish(AsyncWebServerRequest* req) {
   send_ok(req);
 }
 static void h_auth_claude_token(AsyncWebServerRequest* req) {
-  if (!check_key(req)) return;
+  if (!web_auth_require(req)) return;
   JsonDocument d; if (!parse_body(req, d)) return;
   if (!d["token"].is<const char*>()) { send_err(req, 400, "invalid setup token"); return; }
   if (!auth_device_mode(req, PROV_CLAUDE)) return;
@@ -294,7 +302,7 @@ static void h_auth_claude_token(AsyncWebServerRequest* req) {
   send_ok(req);
 }
 static void h_auth_logout(AsyncWebServerRequest* req, Provider p) {
-  if (!check_key(req)) return;
+  if (!web_auth_require(req)) return;
   auth_logout(p); send_ok(req);
 }
 
@@ -365,6 +373,7 @@ void web_init() {
   s_server.on("/api/reboot", HTTP_POST, h_reboot);
   s_server.on("/api/factory-reset", HTTP_POST, h_factory);
   s_server.on("/api/wifi/scan", HTTP_GET, h_scan);
+  web_auth_register(s_server);
   ota_register(s_server);
   s_server.onNotFound(h_not_found);
   s_server.begin();

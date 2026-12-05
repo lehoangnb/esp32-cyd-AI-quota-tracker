@@ -346,7 +346,7 @@ CA trust and enable secure storage. Logical logout removes the keys, not a foren
 
 ### Exact REST shapes
 
-All auth POSTs require `X-API-Key` when configured; no auth endpoint returns credentials.
+All auth endpoints require a WebUI login (`X-Session`, CONTRACT §7); none returns credentials.
 
 ```text
 GET  /api/auth/status

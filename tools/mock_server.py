@@ -5,20 +5,21 @@ Serves ../web/ and fake /api/* endpoints shaped exactly like docs/CONTRACT.md §
 
     python tools/mock_server.py [--port 8080] [--api-key KEY] [--ap]
 
---api-key  require X-API-Key on POST /api/config and /api/push (like the device)
+--api-key  require X-API-Key on POST /api/push and first password setup (like the device)
 --ap       pretend the device is in setup (open access point) mode
 --claude-pro  Claude without extra[] windows (Pro plan)
 --device-mode  start both providers with device login and no session
 
 Setup-token test values: sk-ant-oat01-no-profile and sk-ant-oat01-expired
 simulate the firmware's scope and 401 errors on its next usage fetch.
-The OTA password starts unset (kept in RAM); mock-ota-123 is the value used for UI testing.
+The login password starts unset (kept in RAM); mock-pass-123 is the value used for UI testing.
 """
 import argparse
 import copy
 import json
 import math
 import os
+import secrets
 import time
 import threading
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -45,7 +46,8 @@ CONFIG = {
 }
 SECRETS = [("wifi", "pass"), ("api_key",), ("claude", "token"), ("codex", "token")]
 PUSHED = {}
-OTA = {"password": ""}
+LOGIN = {"password": "", "sessions": set()}
+PUBLIC_GET = ("/api/status", "/api/history", "/api/session")
 SCAN = {"calls": 0}
 AP_MODE = False
 OPTS = {"pro": False}
@@ -145,7 +147,7 @@ def quota(name, now):
              "extra": [{"label": "Credits", "pct": -1, "reset": 0, "text": "0"}],
              "error": "", "updated": int(now - 130)}
     c = CONFIG[name]
-    q.update({"enabled": c["enabled"], "mode": c["mode"], "ok": not q.get("error")})
+    q.update({"enabled": c["enabled"], "mode": c["mode"], "interval_min": c["interval_min"], "ok": not q.get("error")})
     a = auth_status()[name]
     q["auth"] = "ok" if a["state"] == "refreshing" else a["state"]
     if c["mode"] == "device" and a["state"] not in ("ok", "refreshing"):
@@ -206,6 +208,42 @@ class H(SimpleHTTPRequestHandler):
         key = CONFIG.get("api_key")
         return not key or self.headers.get("X-API-Key") == key
 
+    def logged_in(self):
+        return self.headers.get("X-Session", "") in LOGIN["sessions"]
+
+    def new_session(self):
+        token = secrets.token_hex(16)
+        LOGIN["sessions"].add(token)
+        return self.send_json({"ok": True, "token": token})
+
+    def login_required(self):
+        return self.send_json({"ok": False, "error": "login required"}, 401)
+
+    def do_account(self, path):
+        given = self.headers.get("X-Password", "")
+        if path == "/api/logout":
+            LOGIN["sessions"].discard(self.headers.get("X-Session", ""))
+            return self.send_json({"ok": True})
+        if path == "/api/login":
+            if not LOGIN["password"]:
+                return self.send_json({"ok": False, "error": "no password set"}, 403)
+            if given != LOGIN["password"]:
+                return self.send_json({"ok": False, "error": "wrong password"}, 401)
+            return self.new_session()
+        if LOGIN["password"]:
+            if not self.logged_in():
+                return self.login_required()
+            if given != LOGIN["password"]:
+                return self.send_json({"ok": False, "error": "wrong password"}, 401)
+        elif not self.authed():
+            return self.send_json({"ok": False, "error": "invalid api key"}, 401)
+        new = self.headers.get("X-New-Password", "")
+        if not 6 <= len(new) <= 64:
+            return self.send_json({"ok": False, "error": "bad password"}, 400)
+        LOGIN["password"] = new
+        LOGIN["sessions"].clear()
+        return self.new_session()
+
     def do_OPTIONS(self):
         self.send_response(204)
         self.send_header("Access-Control-Allow-Origin", "*")
@@ -216,11 +254,15 @@ class H(SimpleHTTPRequestHandler):
     def do_GET(self):
         u = urlparse(self.path)
         now = time.time()
+        if u.path.startswith("/api/") and u.path not in PUBLIC_GET and not self.logged_in():
+            return self.login_required()
+        if u.path == "/api/session":
+            return self.send_json({"password_set": bool(LOGIN["password"]), "logged_in": self.logged_in()})
         if u.path == "/api/status":
             return self.send_json({
                 "device": {"name": CONFIG["device_name"], "fw": "1.1.0", "ip": "192.168.4.1" if AP_MODE else "192.168.1.50",
                            "rssi": -58, "ssid": "" if AP_MODE else CONFIG["wifi"]["ssid"], "uptime": int(now - BOOT), "heap": 118432, "time": int(now), "ap_mode": AP_MODE},
-                "weather": weather(now), "claude": quota("claude", now), "codex": quota("codex", now)})
+                "weather": weather(now), "alerts": CONFIG["alerts"], "claude": quota("claude", now), "codex": quota("codex", now)})
         if u.path == "/api/history":
             p = parse_qs(u.query).get("provider", ["claude"])[0]
             if p not in ("claude", "codex"):
@@ -230,8 +272,6 @@ class H(SimpleHTTPRequestHandler):
             return self.send_json(masked(CONFIG))
         if u.path == "/api/auth/status":
             return self.send_json(auth_status())
-        if u.path == "/api/ota":
-            return self.send_json({"password_set": bool(OTA["password"])})
         if u.path == "/api/wifi/scan":
             SCAN["calls"] += 1
             if SCAN["calls"] % 3 != 0:
@@ -248,23 +288,18 @@ class H(SimpleHTTPRequestHandler):
 
     def do_POST(self):
         u = urlparse(self.path)
-        if u.path.startswith("/api/") and not self.authed():
-            return self.send_json({"ok": False, "error": "unauthorized"}, 401)
-        if u.path in ("/api/ota", "/api/ota/check", "/api/ota/password"):
+        if u.path in ("/api/login", "/api/logout", "/api/password", "/api/ota", "/api/push"):
+            if u.path != "/api/push":
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            if u.path == "/api/ota":
+                return self.send_json({"ok": True}) if self.logged_in() else self.login_required()
+            if u.path != "/api/push":
+                return self.do_account(u.path)
+            if not self.authed():
+                return self.send_json({"ok": False, "error": "invalid api key"}, 401)
+        elif not self.logged_in():
             self.rfile.read(int(self.headers.get("Content-Length") or 0))
-            given = self.headers.get("X-OTA-Password", "")
-            if OTA["password"] and given != OTA["password"]:
-                return self.send_json({"ok": False, "error": "wrong password"}, 401)
-            if u.path == "/api/ota/password":
-                if not OTA["password"] and not self.authed():
-                    return self.send_json({"ok": False, "error": "invalid api key"}, 401)
-                new = self.headers.get("X-OTA-New-Password", "")
-                if not 6 <= len(new) <= 64:
-                    return self.send_json({"ok": False, "error": "bad password"}, 400)
-                OTA["password"] = new
-            elif not OTA["password"]:
-                return self.send_json({"ok": False, "error": "set an OTA password first"}, 403)
-            return self.send_json({"ok": True})
+            return self.login_required()
         b = self.body()
         if b is None:
             return self.send_json({"ok": False, "error": "bad json"}, 400)
@@ -321,7 +356,8 @@ class H(SimpleHTTPRequestHandler):
         if u.path in ("/api/refresh", "/api/reboot", "/api/factory-reset"):
             if u.path == "/api/factory-reset":
                 CONFIG["api_key"] = ""
-                OTA["password"] = ""
+                LOGIN["password"] = ""
+                LOGIN["sessions"].clear()
                 with AUTH_LOCK:
                     for name in AUTH:
                         clear_auth(name)

@@ -127,8 +127,18 @@ See the header. Summary: `AppState` contains `WeatherData`, two `QuotaData` (cla
 ## 7. REST API (served by W1, consumed by W3 WebUI and W4 bridge)
 
 All JSON. CORS header `Access-Control-Allow-Origin: *` on `/api/*`.
-Optional auth: if config `api_key` is non-empty, `/api/push` and `POST /api/config` require header
-`X-API-Key: <api_key>` (WebUI stores it in localStorage and sends it).
+**Login:** only `GET /api/status`, `GET /api/history` and `GET /api/session` are public (dashboard).
+Every other endpoint except `/api/push` needs header `X-Session: <token>`, else 401
+`"login required"`. `/api/push` (bridge) is guarded by `X-API-Key` when config `api_key` is non-empty.
+- One password (6–64 printable ASCII, no spaces), salted SHA-256 in NVS namespace `aiqweb`; cleared by
+  factory reset or TFT System → "Reset pwd". Sessions live in RAM (max 4, 12 h idle, lost on reboot).
+- `GET /api/session` → `{"password_set":bool,"logged_in":bool}`
+- `POST /api/login` header `X-Password` → `{"ok":true,"token":".."}`; 403 no password set.
+- `POST /api/password` header `X-New-Password`; changing needs `X-Session` + `X-Password`, first-time
+  set needs `X-API-Key` if configured. Drops all sessions and returns a new token.
+- `POST /api/logout`.
+- 401 wrong password, 429 locked 30 s after 5 failures. These headers are not in the CORS allow list.
+- `/api/status` also carries `"alerts":{"warn_pct","crit_pct"}` and per-provider `"interval_min"`.
 
 - `GET /api/status` →
   ```json
@@ -161,15 +171,9 @@ Optional auth: if config `api_key` is non-empty, `/api/push` and `POST /api/conf
   → `{"ok":true}`. Sets mode-independent data, `updated=now`, `ok = error==""`, appends history.
 - `POST /api/refresh` → triggers immediate refetch of weather + direct-mode providers.
 - `POST /api/reboot`, `POST /api/factory-reset`.
-- OTA, protected by its own password (not the API key); salted SHA-256 in NVS namespace `aiqota`,
-  cleared by factory reset. Headers are deliberately not in the CORS allow list.
-  - `GET /api/ota` → `{"password_set":bool}`
-  - `POST /api/ota/password` headers `X-OTA-New-Password` (6–64 printable ASCII, no spaces) and, when
-    changing, `X-OTA-Password`; first-time set needs `X-API-Key` if configured.
-  - `POST /api/ota/check` header `X-OTA-Password` → `{"ok":true}`
-  - `POST /api/ota` header `X-OTA-Password`, multipart/form-data with `firmware.bin` →
+- OTA (needs login):
+  - `POST /api/ota` header `X-Session`, multipart/form-data with `firmware.bin` →
     `{"ok":true,"reboot":true}`; 409 if an update is running, 400 for a bad image.
-  - Errors: 403 no password set, 401 wrong, 429 locked 30 s after 5 failures.
   - The new image is confirmed after 30 s uptime (or a requested reboot); a crash/reset before that
     rolls back to the previous slot.
 - `GET /api/wifi/scan` → `{"networks":[{"ssid":"..","rssi":-50,"secure":true}]}` (async scan; may return
@@ -230,7 +234,7 @@ Push (bridge) and direct (pasted token) modes stay as alternatives.
 - Claude has two device methods: `oauth` (PKCE login, device refreshes) and `setup_token`
   (user pastes the ~1-year token from `claude setup-token`; no refresh; used as Bearer as-is).
 
-### 10.2 REST endpoints (all POSTs require X-API-Key when set)
+### 10.2 REST endpoints (all require a login session, §7)
 - `GET /api/auth/status` →
   ```json
   {"claude":{"mode":"device","method":"oauth","state":"ok","expires":1733400000,"error":"",

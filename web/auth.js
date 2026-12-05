@@ -77,13 +77,14 @@ function tickAuth() {
   if (el) el.textContent = a.code_expires ? a.code_expires > now() ? t('login_count',fmtDur(a.code_expires-now())) : t('login_expired') : '';
 }
 async function loadAuth() {
-  if (authLoading) return;
+  if (authLoading || !loggedIn) return;
   authLoading = true;
   try {
     const next = await get('/api/auth/status');
     AUTH = next; renderAuth();
     Object.keys(PROV).forEach(k => { if (S && S[k] && S[k].mode === 'device' && next[k]) { S[k].auth = next[k].state === 'refreshing' ? 'ok' : next[k].state; renderProv(k); } });
   } catch (_) {
+    if (!loggedIn) return;
     $$('.auth-error').forEach(e => { e.hidden = false; e.textContent = t('login_unavailable'); });
   } finally { authLoading = false; }
 }
@@ -134,6 +135,5 @@ function initAuth() {
   $$('#ps-claude .oauth-code, #ps-claude .setup-token').forEach(el => el.addEventListener('keydown',e => {
     if (e.key === 'Enter') { e.preventDefault(); $(`[data-auth="claude/${el.classList.contains('oauth-code') ? 'finish' : 'token'}"]`).click(); }
   }));
-  loadAuth();
   setInterval(() => { if (!document.hidden && (Object.values(AUTH).some(a=>a.state === 'pending' || a.state === 'refreshing') || $('#tab-settings').classList.contains('on') || Object.keys(PROV).some(k=>S && S[k]?.mode === 'device'))) loadAuth(); },2000);
 }

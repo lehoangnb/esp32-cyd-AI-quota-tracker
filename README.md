@@ -19,18 +19,24 @@ Xem trước WebUI không cần mạch: `python tools/mock_server.py` rồi mở
 ## Cập nhật OTA (qua WiFi)
 
 1. Lần đầu nạp bằng USB (`pio run -e cyd35r -t upload`) — bảng phân vùng OTA chỉ ghi được qua USB. Cấu hình trong NVS được giữ.
-2. WebUI → **Hệ thống** → *Cập nhật firmware* → tạo **mật khẩu OTA** (quên thì phải khôi phục cài đặt gốc).
-3. `pio run -e cyd35r`, rồi cũng ở mục đó: nhập mật khẩu, chọn `.pio/build/cyd35r/firmware.bin`, bấm *Tải lên & cập nhật*.
-   Hoặc dòng lệnh:
-   `curl -H "X-OTA-Password: <MẬT KHẨU>" -F "firmware=@.pio/build/cyd35r/firmware.bin" http://aiq.local/api/ota`
+2. `pio run -e cyd35r`, rồi WebUI → đăng nhập → **Hệ thống** → *Cập nhật firmware*: chọn `.pio/build/cyd35r/firmware.bin`, bấm *Tải lên & cập nhật*.
+   Hoặc dòng lệnh (lấy token rồi tải lên):
+   `curl -X POST -H "X-Password: <MẬT KHẨU>" http://aiq.local/api/login`
+   `curl -H "X-Session: <TOKEN>" -F "firmware=@.pio/build/cyd35r/firmware.bin" http://aiq.local/api/ota`
 
 Chọn đúng env (`cyd35r` / `cyd35c`). Firmware mới được xác nhận sau 30 s chạy ổn; nếu crash/reset trước đó,
 mạch tự quay về bản cũ. API dùng HTTP thường — chỉ cập nhật trong mạng tin cậy.
 
+## Đăng nhập WebUI
+
+Chưa đăng nhập chỉ xem được **Tổng quan**; Cài đặt, Bridge, Hệ thống (gồm cả OTA) cần đăng nhập.
+Lần đầu WebUI yêu cầu tạo mật khẩu. Quên mật khẩu: màn hình mạch → trang System → **Reset pwd** (chạm 2 lần).
+Khóa API (tùy chọn) chỉ dùng cho bridge (`/api/push`).
+
 ## Lần đầu sử dụng
 
 1. Mạch phát WiFi mở `AIQ-Setup-XXXX` → kết nối (hoặc quét QR trên màn hình) → mở http://192.168.4.1.
-2. Tab **Cài đặt**: chọn WiFi, múi giờ, thành phố (tìm kiếm), ngưỡng cảnh báo → **Lưu** → **Khởi động lại**.
+2. Tạo mật khẩu đăng nhập, rồi ở tab **Cài đặt**: chọn WiFi, múi giờ, thành phố (tìm kiếm), ngưỡng cảnh báo → **Lưu** → **Khởi động lại**.
 3. Sau đó truy cập WebUI qua IP hiển thị trên màn hình (trang System) hoặc http://aiq.local.
 
 ## Lấy dữ liệu Claude / Codex

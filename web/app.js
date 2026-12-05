@@ -38,8 +38,8 @@ const L = {
   pressure: ['Áp suất', 'Pressure'], sun: ['Mọc / Lặn', 'Rise / Set'], hl: ['Cao {0} · Thấp {1}', 'H {0} · L {1}'], wx_wait: ['Đang chờ dữ liệu thời tiết…', 'Waiting for weather data…'],
   online: ['Trực tuyến · {0}', 'Online · {0}'], offline: ['Mất kết nối thiết bị', 'Device unreachable'],
   ap_banner: ['Thiết bị đang ở chế độ cài đặt (điểm phát WiFi). Vào Cài đặt → WiFi để kết nối mạng nhà bạn.', 'Device is in setup mode (access point). Open Settings → WiFi to join your network.'],
-  sec_dev: ['Thiết bị', 'Device'], dev_name: ['Tên thiết bị', 'Device name'], api_key: ['Khóa API (bảo vệ thao tác ghi)', 'API key (write protection)'],
-  api_key_h: ['Để trống = không cần khóa. Khóa mới sẽ được trình duyệt này ghi nhớ.', 'Empty = no key required. This browser remembers the new key.'],
+  sec_dev: ['Thiết bị', 'Device'], dev_name: ['Tên thiết bị', 'Device name'], api_key: ['Khóa API cho bridge', 'Bridge API key'],
+  api_key_h: ['Bảo vệ POST /api/push. Để trống = không cần khóa.', 'Protects POST /api/push. Empty = no key required.'],
   ssid: ['Tên mạng (SSID)', 'Network name (SSID)'], pass: ['Mật khẩu', 'Password'], scan: ['Quét', 'Scan'], scanning: ['Đang quét…', 'Scanning…'], no_nets: ['Không tìm thấy mạng nào', 'No networks found'],
   mask_h: ['"********" = giữ giá trị đã lưu. Xóa trống để gỡ bỏ.', '"********" = keep the saved value. Clear to remove it.'],
   sec_time: ['Thời gian & đơn vị', 'Time & units'], tz: ['Múi giờ', 'Time zone'], tz_custom: ['Tùy chỉnh (POSIX)…', 'Custom (POSIX)…'], posix: ['Chuỗi TZ POSIX', 'POSIX TZ string'],
@@ -60,7 +60,7 @@ const L = {
   save_fail: ['Lưu thất bại: {0}', 'Save failed: {0}'], cfg_fail: ['Không tải được cấu hình', 'Could not load configuration'],
   reboot_q_t: ['Cần khởi động lại', 'Reboot required'], reboot_q: ['Cài đặt WiFi đã thay đổi. Khởi động lại thiết bị ngay để áp dụng?', 'WiFi settings changed. Reboot the device now to apply them?'],
   reboot_now: ['Khởi động lại', 'Reboot now'], later: ['Để sau', 'Later'], cancel: ['Hủy', 'Cancel'], ok: ['OK', 'OK'],
-  auth_t: ['Cần khóa API', 'API key required'], auth_b: ['Thiết bị yêu cầu khóa API cho thao tác này. Nhập khóa (sẽ được lưu trong trình duyệt này).', 'The device requires an API key for this action. Enter it (it will be stored in this browser).'],
+  auth_t: ['Cần khóa API', 'API key required'], auth_b: ['Thiết bị đang đặt khóa API. Nhập khóa để tạo mật khẩu đăng nhập.', 'The device has an API key. Enter it to create the login password.'],
   bad_thr: ['Ngưỡng nguy hiểm phải lớn hơn ngưỡng cảnh báo', 'Critical must be greater than warning'], bad_ll: ['Vĩ độ/kinh độ không hợp lệ', 'Invalid latitude/longitude'], bad_name: ['Tên thiết bị không được trống', 'Device name is required'],
   br_title: ['Chế độ Push qua bridge trên máy tính', 'Push mode via the PC bridge'],
   br_p1: ['aiq-bridge chạy trên Windows, macOS và Linux, đọc thông tin đăng nhập cục bộ của Claude Code (~/.claude/.credentials.json) và Codex CLI (~/.codex/auth.json), gọi API giới hạn sử dụng rồi gửi kết quả về thiết bị. Token không rời khỏi máy tính và không bị làm mới; Claude Code / Codex vẫn đăng nhập.', 'aiq-bridge runs on Windows, macOS and Linux. It reads the local Claude Code (~/.claude/.credentials.json) and Codex CLI (~/.codex/auth.json) credentials, calls the usage-limit APIs and posts the results to the device. Tokens never leave your computer and are never refreshed; Claude Code / Codex stay logged in.'],
@@ -77,16 +77,18 @@ const L = {
   reboot_c: ['Khởi động lại thiết bị? Trang sẽ mất kết nối khoảng 10–20 giây.', 'Reboot the device? The page will lose connection for about 10–20 seconds.'],
   factory_c: ['Xóa TOÀN BỘ cài đặt (WiFi, token, vị trí…) và khởi động lại. Thiết bị sẽ phát WiFi “AIQ-Setup-…” để cài đặt lại.\nKhông thể hoàn tác! Gõ RESET để xác nhận.', 'Erase ALL settings (WiFi, tokens, location…) and reboot. The device will start the “AIQ-Setup-…” access point for setup.\nThis cannot be undone! Type RESET to confirm.'],
   refreshed: ['Đã yêu cầu làm mới dữ liệu', 'Refresh requested'], rebooting: ['Thiết bị đang khởi động lại…', 'Device is rebooting…'], factory_done: ['Đã khôi phục cài đặt gốc. Hãy kết nối WiFi AIQ-Setup-….', 'Factory reset done. Connect to the AIQ-Setup-… WiFi.'],
-  fail: ['Thất bại: {0}', 'Failed: {0}'], browser: ['Trình duyệt này', 'This browser'], browser_key: ['Khóa API đã lưu', 'Saved API key'],
-  browser_key_h: ['Gửi kèm header X-API-Key cho các thao tác ghi.', 'Sent as the X-API-Key header on write actions.'], save_key: ['Lưu khóa', 'Save key'], key_saved: ['Đã lưu khóa trong trình duyệt', 'Key saved in this browser'],
+  fail: ['Thất bại: {0}', 'Failed: {0}'],
   lang: ['Ngôn ngữ', 'Language'],
+  acct: ['Tài khoản', 'Account'], login_t: ['Đăng nhập', 'Log in'], logout: ['Đăng xuất', 'Log out'],
+  login_h: ['Chỉ trang Tổng quan xem được khi chưa đăng nhập.', 'Only the dashboard is visible without logging in.'],
+  setup_t: ['Tạo mật khẩu đăng nhập', 'Create a login password'],
+  setup_h: ['Cần mật khẩu để cấu hình thiết bị. Nếu quên: màn hình thiết bị → System → Reset pwd.', 'A password is needed to configure the device. If forgotten: device screen → System → Reset pwd.'],
+  pw: ['Mật khẩu', 'Password'], pw_cur: ['Mật khẩu hiện tại', 'Current password'], pw_new: ['Mật khẩu mới (6–64 ký tự, không dấu, không khoảng trắng)', 'New password (6–64 characters, no spaces or accents)'], pw_new2: ['Nhập lại mật khẩu mới', 'Repeat new password'],
+  pw_create: ['Tạo mật khẩu', 'Create password'], pw_change: ['Đổi mật khẩu', 'Change password'], pw_saved: ['Đã lưu mật khẩu', 'Password saved'],
+  pw_rule: ['Mật khẩu cần 6–64 ký tự, không dấu, không khoảng trắng', 'Password needs 6–64 characters, no spaces or accents'], pw_diff: ['Hai mật khẩu không khớp', 'Passwords do not match'], pw_need: ['Nhập mật khẩu', 'Enter the password'],
+  pw_wrong: ['Sai mật khẩu', 'Wrong password'], pw_lock: ['Sai quá nhiều lần, đợi 30 giây', 'Too many attempts, wait 30 seconds'], expired: ['Phiên đã hết hạn, hãy đăng nhập lại', 'Session expired, log in again'],
   ota_t: ['Cập nhật firmware (OTA)', 'Firmware update (OTA)'], ota_file: ['File firmware.bin', 'firmware.bin file'], ota_go: ['Tải lên & cập nhật', 'Upload & update'],
   ota_h: ['Chọn .pio/build/<env>/firmware.bin đúng loại cảm ứng của mạch (cyd35r / cyd35c).', 'Pick .pio/build/<env>/firmware.bin matching your touch variant (cyd35r / cyd35c).'],
-  ota_nopass: ['Tạo mật khẩu OTA trước khi cập nhật. Quên mật khẩu thì phải khôi phục cài đặt gốc.', 'Create an OTA password before updating. A forgotten password needs a factory reset.'],
-  ota_pass: ['Mật khẩu OTA', 'OTA password'], ota_new: ['Mật khẩu mới (6–64 ký tự, không dấu, không khoảng trắng)', 'New password (6–64 characters, no spaces or accents)'], ota_new2: ['Nhập lại mật khẩu mới', 'Repeat new password'],
-  ota_create: ['Tạo mật khẩu', 'Create password'], ota_change: ['Đổi mật khẩu', 'Change password'], ota_saved: ['Đã lưu mật khẩu OTA', 'OTA password saved'],
-  ota_rule: ['Mật khẩu cần 6–64 ký tự, không dấu, không khoảng trắng', 'Password needs 6–64 characters, no spaces or accents'], ota_diff: ['Hai mật khẩu không khớp', 'Passwords do not match'], ota_need: ['Nhập mật khẩu OTA', 'Enter the OTA password'],
-  ota_wrong: ['Sai mật khẩu OTA', 'Wrong OTA password'], ota_lock: ['Sai quá nhiều lần, đợi 30 giây', 'Too many attempts, wait 30 seconds'],
   ota_bad: ['Không phải firmware.bin hợp lệ (hoặc quá 1,9 MB)', 'Not a valid firmware.bin (or larger than 1.9 MB)'],
   ota_c: ['Nạp "{0}" vào thiết bị? Không tắt nguồn trong khi cập nhật.', 'Flash "{0}" to the device? Do not power off during the update.'],
   ota_up: ['Đang tải lên… {0}%', 'Uploading… {0}%'], ota_boot: ['Đã nạp xong, đang khởi động lại…', 'Flashed, rebooting…'], ota_lost: ['Chưa thấy thiết bị trở lại — hãy tải lại trang sau.', 'Device not back yet — reload the page later.'],
@@ -103,7 +105,7 @@ let S = null, CFG = null, skew = 0, snap = '', firstStatus = true;
 const H = { claude: null, codex: null };
 const now = () => Date.now() / 1000 + skew;
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const thr = () => ({ w: (CFG && CFG.alerts && CFG.alerts.warn_pct) || 75, c: (CFG && CFG.alerts && CFG.alerts.crit_pct) || 90 });
+const thr = () => { const a = (S && S.alerts) || {}; return { w: a.warn_pct || 75, c: a.crit_pct || 90 }; };
 const gcol = (p, base) => { const h = thr(); return p == null || p < 0 ? base : p >= h.c ? '#EF4444' : p >= h.w ? '#F59E0B' : base; };
 const imperial = () => { const u = S && S.weather && S.weather.units; return u ? u === 'imperial' : !!(CFG && CFG.units === 'imperial'); };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -127,33 +129,28 @@ const hm = ts => new Date(ts * 1000).toLocaleTimeString(loc(), { hour: '2-digit'
 const hourLbl = ts => { const h = new Date(ts * 1000).getHours(); return lang === 'vi' ? h + 'h' : String(h).padStart(2, '0') + ':00'; };
 
 /* ---------------- network ---------------- */
-const getKey = () => LS.get('aiq_key', '');
+let session = LS.get('aiq_session', '');
+const authHeaders = () => session ? { 'X-Session': session } : {};
 async function req(path, opt = {}) {
   const ac = new AbortController(), to = setTimeout(() => ac.abort(), opt.timeout || 9000);
   try {
     const r = await fetch(path, Object.assign({ signal: ac.signal, cache: 'no-store' }, opt));
-    if (!r.ok) { const e = new Error('HTTP ' + r.status); e.status = r.status; throw e; }
     const tx = await r.text();
+    if (!r.ok) {
+      let j = {}; try { j = JSON.parse(tx); } catch (_) {}
+      const e = new Error(j.error || 'HTTP ' + r.status); e.status = r.status;
+      if (e.message === 'login required') sessionLost();
+      throw e;
+    }
     return tx ? JSON.parse(tx) : {};
   } catch (e) {
     if (e.name === 'AbortError') e.message = 'timeout';
     throw e;
   } finally { clearTimeout(to); }
 }
-const get = p => req(p);
-async function post(path, body, retried) {
-  const headers = { 'Content-Type': 'application/json' }, k = getKey();
-  if (k) headers['X-API-Key'] = k;
-  try {
-    return await req(path, { method: 'POST', headers, body: JSON.stringify(body || {}) });
-  } catch (e) {
-    if ((e.status === 401 || e.status === 403) && !retried) {
-      const v = await modal({ title: t('auth_t'), body: t('auth_b'), ok: t('ok'), input: { type: 'password', ph: 'API key' } });
-      if (v) { LS.set('aiq_key', v); $('#lsKey').value = v; return post(path, body, true); }
-    }
-    throw e;
-  }
-}
+// Device requests carry the session; the headers are not CORS-safe, so never add them to other hosts.
+const get = p => req(p, { headers: authHeaders() });
+const post = (path, body, headers) => req(path, { method: 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders(), headers), body: JSON.stringify(body || {}) });
 
 /* ---------------- UI helpers ---------------- */
 function toast(msg, err) {
@@ -377,7 +374,7 @@ function provState(d, k) {
   if (d.mode === 'device' && ['none','error','pending','refreshing'].includes(d.auth)) return [d.auth === 'error' ? 'err' : 'stale', d.auth === 'none' ? 'login_required' : d.auth === 'error' ? 'st_err' : 'login_' + d.auth];
   if (d.error) return ['err', 'st_err'];
   if (!d.updated) return ['', 'st_wait'];
-  const iv = d.mode === 'direct' ? ((CFG && CFG[k] && CFG[k].interval_min) || 5) * 180 : 1200;
+  const iv = d.mode === 'direct' ? (d.interval_min || 5) * 180 : 1200;
   if (now() - d.updated > Math.max(iv, 900)) return ['stale', 'st_stale'];
   return ['ok', 'st_ok'];
 }
@@ -461,7 +458,7 @@ function devUrl() { const d = S && S.device; return d && d.ip && !d.ap_mode ? 'h
 function renderBridge() {
   const u = devUrl(), keyed = CFG && CFG.api_key;
   $('#brUrl').textContent = u + (S && S.device && !S.device.ap_mode ? '  ·  http://aiq.local' : '');
-  $('#brCmd').textContent = `aiq-bridge --device ${u}` + (keyed ? ` --api-key ${getKey() || '<KEY>'}` : '');
+  $('#brCmd').textContent = `aiq-bridge --device ${u}` + (keyed ? ' --api-key <KEY>' : '');
   $('#brPush').innerHTML = Object.keys(PROV).map(k => {
     const d = (S && S[k]) || {}, p = PROV[k], [cls, key] = provState(d, k);
     const sub = d.enabled === false ? t('br_off') : d.mode === 'device' ? t('br_device') : d.mode === 'direct' ? t('br_direct') : d.updated ? `${new Date(d.updated * 1000).toLocaleString(loc(), { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' })} · <span data-ago2="${d.updated}">${ago(d.updated)}</span>` : t('never');
@@ -592,6 +589,7 @@ function validate(c) {
   return true;
 }
 async function loadCfg() {
+  if (!loggedIn) return;
   try { CFG = await get('/api/config'); fillForm(CFG); } catch (e) { toast(t('cfg_fail'), 1); }
 }
 async function save(e) {
@@ -601,7 +599,6 @@ async function save(e) {
   busy(btn, 1);
   try {
     const r = await post('/api/config', c);
-    if (c.api_key && c.api_key !== MASK) { LS.set('aiq_key', c.api_key); $('#lsKey').value = c.api_key; }
     toast(t('saved'));
     await loadCfg();
     loadStatus();
@@ -644,7 +641,7 @@ async function doReboot(skipConfirm) {
 }
 async function doFactory() {
   if (!await modal({ title: t('factory'), body: t('factory_c'), ok: t('factory'), danger: 1, input: { match: 'RESET', ph: 'RESET' } })) return;
-  try { await post('/api/factory-reset'); toast(t('factory_done')); otaSet = false; renderOta(); } catch (e) { toast(t('fail', e.message), 1); }
+  try { await post('/api/factory-reset'); toast(t('factory_done')); pwSet = false; setSession(''); go('dash'); } catch (e) { toast(t('fail', e.message), 1); }
 }
 async function doRefresh() {
   const b = $('#refreshBtn'); busy(b, 1);
@@ -660,61 +657,107 @@ function copyCmd() {
   ta.remove();
 }
 
-/* ---------------- OTA ---------------- */
-const OTA_MAX = 0x1E0000, OTA_PW = /^[\x21-\x7e]{6,64}$/;
-let otaBusy = false, otaSet = null;   // otaSet: null until the device answered
-function renderOta() {
-  $('#otaSetup').hidden = otaSet !== false;
-  $('#otaMain').hidden = otaSet !== true;
-  $('#otaFile').disabled = $('#otaPass').disabled = otaBusy;
-  $('#otaBtn').disabled = otaBusy || !$('#otaFile').files.length;
+/* ---------------- login ---------------- */
+const PW = /^[\x21-\x7e]{6,64}$/, PROTECTED = ['settings', 'bridge', 'system'];
+let loggedIn = false, pwSet = true, wanted = 'settings';
+function renderLogin() {
+  const setup = !pwSet;
+  $('#loginTitle').textContent = t(setup ? 'setup_t' : 'login_t');
+  $('#loginHint').textContent = t(setup ? 'setup_h' : 'login_h');
+  $('#loginLbl').textContent = t(setup ? 'pw_new' : 'pw');
+  $('#loginBtn').textContent = t(setup ? 'pw_create' : 'login_t');
+  $('#loginForm .setup-only').hidden = !setup;
+  $('#acctBtn').classList.toggle('on', loggedIn);
+  $('#acctBtn').title = t(loggedIn ? 'logout' : 'login_t');
 }
-async function loadOta() {
-  try { otaSet = !!(await get('/api/ota')).password_set; } catch (e) {}
-  renderOta();
+function setSession(token) {
+  session = token || ''; LS.set('aiq_session', session);
+  loggedIn = !!session;
+  if (!loggedIn) { CFG = null; AUTH = {}; form().reset(); snap = ''; $('#saveBar').classList.remove('dirty'); renderAuth(); }
+  renderLogin();
 }
-// POST with OTA headers; errors carry the HTTP status and the device's message.
-async function otaPost(path, headers) {
-  const r = await fetch(path, { method: 'POST', headers, cache: 'no-store' });
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) { const e = new Error(j.error || 'HTTP ' + r.status); e.status = r.status; throw e; }
+function sessionLost() {
+  if (!loggedIn) return;
+  setSession(''); toast(t('expired'), 1); go(location.hash.slice(1));
 }
-function otaError(e) {
-  if (e.status === 429) return t('ota_lock');
-  if (e.message === 'wrong password') return t('ota_wrong');
+async function loadPrivate() { await Promise.all([loadCfg(), loadAuth()]); if (S) renderAll(); }
+async function loadSession() {
+  try {
+    const r = await get('/api/session');
+    pwSet = !!r.password_set;
+    if (!r.logged_in) setSession(''); else { loggedIn = true; renderLogin(); }
+  } catch (e) { renderLogin(); }
+  go(location.hash.slice(1) || 'dash');
+  if (loggedIn) await loadPrivate();
+}
+function pwError(e) {
+  if (e.status === 429) return t('pw_lock');
+  if (e.message === 'wrong password') return t('pw_wrong');
   return t('fail', e.message);
 }
-async function otaSetPassword(btn) {
-  const box = btn.closest('.otachg') || $('#otaSetup'), a = $('.otaNew', box), b = $('.otaNew2', box), changing = otaSet === true;
-  if (changing && !$('#otaPass').value) { $('#otaPass').focus(); return toast(t('ota_need'), 1); }
-  if (!OTA_PW.test(a.value)) return toast(t('ota_rule'), 1);
-  if (a.value !== b.value) return toast(t('ota_diff'), 1);
-  const headers = { 'X-OTA-New-Password': a.value };
-  if (changing) headers['X-OTA-Password'] = $('#otaPass').value;
-  if (getKey()) headers['X-API-Key'] = getKey();
+// Create (first run) or change the password; the device answers with a fresh session token.
+async function sendPassword(headers) {
+  try { return await post('/api/password', {}, headers); }
+  catch (e) {
+    if (e.message !== 'invalid api key') throw e;
+    const v = await modal({ title: t('auth_t'), body: t('auth_b'), ok: t('ok'), input: { type: 'password', ph: 'API key' } });
+    if (!v) throw e;
+    return post('/api/password', {}, Object.assign({ 'X-API-Key': v }, headers));
+  }
+}
+async function doLogin(ev) {
+  ev.preventDefault();
+  const a = $('#loginPass'), b = $('#loginPass2'), btn = $('#loginBtn'), setup = !pwSet;
+  if (!a.value) { a.focus(); return toast(t('pw_need'), 1); }
+  if (setup && !PW.test(a.value)) return toast(t('pw_rule'), 1);
+  if (setup && a.value !== b.value) return toast(t('pw_diff'), 1);
+  if (!setup && !PW.test(a.value)) return toast(t('pw_wrong'), 1);
   busy(btn, 1);
   try {
-    try { await otaPost('/api/ota/password', headers); }
-    catch (e) {
-      if (e.message !== 'invalid api key') throw e;
-      const v = await modal({ title: t('auth_t'), body: t('auth_b'), ok: t('ok'), input: { type: 'password', ph: 'API key' } });
-      if (!v) throw e;
-      LS.set('aiq_key', v); $('#lsKey').value = v; headers['X-API-Key'] = v;
-      await otaPost('/api/ota/password', headers);
-    }
-    $('#otaPass').value = a.value; a.value = b.value = '';
-    if (box.open) box.open = false;
-    toast(t('ota_saved'));
-  } catch (e) { toast(otaError(e), 1); }
-  busy(btn, 0);
-  await loadOta();
+    const r = setup ? await sendPassword({ 'X-New-Password': a.value }) : await post('/api/login', {}, { 'X-Password': a.value });
+    a.value = b.value = ''; pwSet = true;
+    busy(btn, 0);
+    setSession(r.token); go(wanted);
+    await loadPrivate();
+    return;
+  } catch (e) {
+    toast(pwError(e), 1);
+    if (e.status === 403) pwSet = false;
+  }
+  busy(btn, 0); renderLogin();
 }
-function otaSend(file, pw, onPct) {
+async function changePassword(ev) {
+  ev.preventDefault();
+  const cur = $('#pwCur'), a = $('#pwNew'), b = $('#pwNew2'), btn = $('#pwBtn');
+  if (!PW.test(cur.value)) { cur.focus(); return toast(t(cur.value ? 'pw_wrong' : 'pw_need'), 1); }
+  if (!PW.test(a.value)) return toast(t('pw_rule'), 1);
+  if (a.value !== b.value) return toast(t('pw_diff'), 1);
+  busy(btn, 1);
+  try {
+    const r = await sendPassword({ 'X-Password': cur.value, 'X-New-Password': a.value });
+    cur.value = a.value = b.value = '';
+    setSession(r.token); toast(t('pw_saved'));
+  } catch (e) { toast(pwError(e), 1); }
+  busy(btn, 0);
+}
+async function doLogout() {
+  try { await post('/api/logout'); } catch (e) {}
+  setSession(''); go('dash');
+}
+
+/* ---------------- OTA ---------------- */
+const OTA_MAX = 0x1E0000;
+let otaBusy = false;
+function renderOta() {
+  $('#otaFile').disabled = otaBusy;
+  $('#otaBtn').disabled = otaBusy || !$('#otaFile').files.length;
+}
+function otaSend(file, onPct) {
   return new Promise((ok, no) => {
     const x = new XMLHttpRequest(), fd = new FormData();
     fd.append('firmware', file, 'firmware.bin');
     x.open('POST', '/api/ota');
-    x.setRequestHeader('X-OTA-Password', pw);
+    x.setRequestHeader('X-Session', session);
     x.timeout = 180000;
     x.upload.onprogress = e => { if (e.lengthComputable) onPct(Math.round(e.loaded / e.total * 100)); };
     x.onload = () => {
@@ -728,19 +771,19 @@ function otaSend(file, pw, onPct) {
   });
 }
 async function doOta() {
-  const file = $('#otaFile').files[0], pw = $('#otaPass').value;
+  const file = $('#otaFile').files[0];
   if (!file) return;
-  if (!OTA_PW.test(pw)) { $('#otaPass').focus(); return toast(t(pw ? 'ota_wrong' : 'ota_need'), 1); }
   const head = new Uint8Array(await file.slice(0, 1).arrayBuffer());
   if (head[0] !== 0xE9 || file.size > OTA_MAX) return toast(t('ota_bad'), 1);
   const bar = $('#otaBar'), msg = $('#otaMsg');
   const pct = n => { bar.firstElementChild.style.width = n + '%'; msg.textContent = t('ota_up', n); };
-  try { await otaPost('/api/ota/check', { 'X-OTA-Password': pw }); }   // fail before uploading 1.6 MB
-  catch (e) { return toast(otaError(e), 1); }
+  try {                                                      // fail before uploading 1.6 MB
+    if (!(await get('/api/session')).logged_in) return sessionLost();
+  } catch (e) { return toast(t('fail', e.message), 1); }
   if (!await modal({ title: t('ota_t'), body: t('ota_c', file.name), ok: t('ota_go') })) return;
   otaBusy = true; renderOta(); bar.hidden = false; pct(0);
   try {
-    await otaSend(file, pw, pct);
+    await otaSend(file, pct);
     msg.textContent = t('ota_boot');
     await sleep(8000);
     for (let i = 0; i < 20; i++) {
@@ -749,7 +792,7 @@ async function doOta() {
     msg.textContent = t('ota_lost');
   } catch (e) {
     bar.hidden = true; msg.textContent = '';
-    toast(otaError(e), 1);
+    if (e.message === 'login required') sessionLost(); else toast(t('fail', e.message), 1);
   }
   otaBusy = false; renderOta();
 }
@@ -761,7 +804,7 @@ async function loadStatus() {
     if (S.device && S.device.time > 1e9) skew = S.device.time - Date.now() / 1000;
     setConn(true);
     renderAll();
-    if (firstStatus) { firstStatus = false; if (S.device && S.device.ap_mode && !location.hash) go('settings'); }
+    if (firstStatus) { firstStatus = false; if (S.device && S.device.ap_mode && (!location.hash || location.hash === '#dash')) go('settings'); }
   } catch (e) { setConn(false); }
 }
 async function loadHist() {
@@ -770,8 +813,11 @@ async function loadHist() {
 
 /* ---------------- shell: tabs, theme, language ---------------- */
 function go(tab) {
+  if (tab === 'login' && loggedIn) tab = wanted;
   if (!$('#tab-' + tab)) tab = 'dash';
-  $$('.tab').forEach(s => s.classList.toggle('on', s.id === 'tab-' + tab));
+  if (PROTECTED.includes(tab)) wanted = tab;
+  const view = !loggedIn && PROTECTED.includes(tab) ? 'login' : tab;
+  $$('.tab').forEach(s => s.classList.toggle('on', s.id === 'tab-' + view));
   $$('#tabs button').forEach(b => { const on = b.dataset.tab === tab; b.classList.toggle('on', on); b.setAttribute('aria-selected', on); });
   if (location.hash.slice(1) !== tab) history.replaceState(null, '', '#' + tab);
   window.scrollTo({ top: 0 });
@@ -790,6 +836,7 @@ function applyLang() {
   $('#langSel').value = lang;
   buildTz();
   renderAuth();
+  renderLogin();
   if (S) renderAll();
   Object.keys(PROV).forEach(k => H[k] && renderHist(k));
 }
@@ -801,7 +848,6 @@ function init() {
   initAuth();
   applyTheme(LS.get('aiq_theme', 'dark'));
   applyLang();
-  $('#lsKey').value = getKey();
   go(location.hash.slice(1) || 'dash');
 
   $('#tabs').addEventListener('click', e => { const b = e.target.closest('button'); if (b) go(b.dataset.tab); });
@@ -844,11 +890,12 @@ function init() {
   $('#factoryBtn').onclick = doFactory;
   $('#otaFile').onchange = renderOta;
   $('#otaBtn').onclick = doOta;
-  $$('.otaSet').forEach(b => { b.onclick = () => otaSetPassword(b); });
-  loadOta();
-  $('#lsKeyBtn').onclick = () => { LS.set('aiq_key', $('#lsKey').value); renderBridge(); toast(t('key_saved')); };
+  $('#loginForm').onsubmit = doLogin;
+  $('#pwForm').onsubmit = changePassword;
+  $('#logoutBtn').onclick = doLogout;
+  $('#acctBtn').onclick = () => loggedIn ? doLogout() : go('settings');
 
-  Promise.all([loadCfg(), loadStatus()]).then(() => { renderAll(); loadHist(); });
+  Promise.all([loadSession(), loadStatus()]).then(() => { renderAll(); loadHist(); });
   let n = 0;
   setInterval(() => { if (document.hidden || otaBusy) return; loadStatus(); if (++n % 6 === 0) loadHist(); }, 10000);
   setInterval(tick, 1000);

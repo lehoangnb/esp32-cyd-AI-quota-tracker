@@ -22,6 +22,7 @@
     <button role="tab" data-tab="system"><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3"/></svg><span data-i="tab_sys"></span></button>
   </nav>
   <div class="tact">
+    <button id="acctBtn" class="ib" aria-label="Login"><svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg></button>
     <button id="langBtn" class="ib" aria-label="Language">EN</button>
     <button id="themeBtn" class="ib" aria-label="Theme"><svg viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg></button>
   </div>
@@ -53,6 +54,17 @@
       <div class="pf"><span id="wxUpd"></span><span class="err" id="wxErr"></span></div>
     </article>
   </div>
+</section>
+
+<!-- ============ LOGIN ============ -->
+<section id="tab-login" class="tab">
+  <form id="loginForm" class="card login" autocomplete="off" novalidate>
+    <h3 id="loginTitle"></h3>
+    <p class="hint" id="loginHint"></p>
+    <label class="f"><span id="loginLbl"></span><input type="password" id="loginPass" maxlength="64" autocomplete="current-password"></label>
+    <label class="f setup-only"><span data-i="pw_new2"></span><input type="password" id="loginPass2" maxlength="64" autocomplete="new-password"></label>
+    <div class="row"><button class="btn pri" id="loginBtn" type="submit"></button></div>
+  </form>
 </section>
 
 <!-- ============ SETTINGS ============ -->
@@ -179,29 +191,19 @@
   </article>
   <article class="card">
     <h3 data-i="ota_t"></h3>
-    <div id="otaSetup" hidden>
-      <p class="hint w" data-i="ota_nopass"></p>
-      <label class="f"><span data-i="ota_new"></span><input type="password" class="otaNew" maxlength="64" autocomplete="new-password"></label>
-      <label class="f"><span data-i="ota_new2"></span><input type="password" class="otaNew2" maxlength="64" autocomplete="new-password"></label>
-      <div class="row"><button class="btn pri otaSet" type="button" data-i="ota_create"></button></div>
-    </div>
-    <div id="otaMain" hidden>
-      <p class="hint" data-i="ota_h"></p>
-      <label class="f"><span data-i="ota_pass"></span><div class="row pw"><input type="password" id="otaPass" maxlength="64" autocomplete="current-password"><button type="button" class="eye" aria-label="show"><svg viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg></button></div></label>
-      <label class="f"><span data-i="ota_file"></span><input type="file" id="otaFile" accept=".bin"></label>
-      <div class="otabar" id="otaBar" hidden><i></i></div>
-      <div class="row"><button class="btn pri" id="otaBtn" type="button" disabled data-i="ota_go"></button><span class="muted" id="otaMsg"></span></div>
-      <details class="otachg"><summary data-i="ota_change"></summary>
-        <label class="f"><span data-i="ota_new"></span><input type="password" class="otaNew" maxlength="64" autocomplete="new-password"></label>
-        <label class="f"><span data-i="ota_new2"></span><input type="password" class="otaNew2" maxlength="64" autocomplete="new-password"></label>
-        <div class="row"><button class="btn sm otaSet" type="button" data-i="ota_change"></button></div>
-      </details>
-    </div>
+    <p class="hint" data-i="ota_h"></p>
+    <label class="f"><span data-i="ota_file"></span><input type="file" id="otaFile" accept=".bin"></label>
+    <div class="otabar" id="otaBar" hidden><i></i></div>
+    <div class="row"><button class="btn pri" id="otaBtn" type="button" disabled data-i="ota_go"></button><span class="muted" id="otaMsg"></span></div>
   </article>
   <article class="card">
-    <h3 data-i="browser"></h3>
-    <label class="f"><span data-i="browser_key"></span><div class="row pw"><input type="password" id="lsKey" autocomplete="off"><button type="button" class="eye" aria-label="show"><svg viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg></button></div><small data-i="browser_key_h"></small></label>
-    <div class="row"><button class="btn sm" id="lsKeyBtn" type="button" data-i="save_key"></button></div>
+    <h3 data-i="acct"></h3>
+    <form id="pwForm" class="pwform" autocomplete="off" novalidate>
+      <label class="f"><span data-i="pw_cur"></span><input type="password" id="pwCur" maxlength="64" autocomplete="current-password"></label>
+      <label class="f"><span data-i="pw_new"></span><input type="password" id="pwNew" maxlength="64" autocomplete="new-password"></label>
+      <label class="f"><span data-i="pw_new2"></span><input type="password" id="pwNew2" maxlength="64" autocomplete="new-password"></label>
+      <div class="row"><button class="btn sm" id="pwBtn" type="submit" data-i="pw_change"></button><button class="btn sm" id="logoutBtn" type="button" data-i="logout"></button></div>
+    </form>
     <label class="f"><span data-i="lang"></span><select id="langSel"><option value="vi">Tiếng Việt</option><option value="en">English</option></select></label>
   </article>
  </div>
