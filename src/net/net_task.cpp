@@ -133,6 +133,19 @@ static void net_task(void*) {
       StateGuard g;
       g_state.sys.time_synced = true;
       g_state.rev_sys++;
+      // Data fetched before SNTP was stamped with time(nullptr) = seconds since boot. Rebase those
+      // stamps to real epoch and refetch once so relative resets/history use the real clock.
+      uint32_t boot = millis() / 1000;
+      auto rebase = [&](uint32_t& t) {
+        if (!t || t >= EPOCH_VALID) return false;
+        t = now - (boot > t ? boot - t : 0);
+        return true;
+      };
+      bool stale = false;
+      if (rebase(g_state.weather.updated)) { g_state.rev_weather++; stale = true; }
+      for (int i = 0; i < MAX_ACCOUNTS; ++i)
+        if (rebase(g_state.acc[i].quota.updated)) { g_state.acc[i].rev++; stale = true; }
+      if (stale) g_state.req_refresh = true;
       log_i("time synced: %u", now);
     }
 

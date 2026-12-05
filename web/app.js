@@ -121,6 +121,7 @@ function fmtDur(s) {
   return `${sec}s`;
 }
 function ago(ts) {
+  if (ts < 1.7e9) return '--';   // stamped before the device clock synced
   const d = now() - ts;
   if (d < 45) return t('just_now');
   const m = Math.round(d / 60);

@@ -194,5 +194,6 @@ function initAuth() {
     try { await post('/api/auth/cancel'); $('#loginConflict').hidden = true; await loadAuth(); await loadStatus(); }
     catch (e) { toast(t('fail',e.message),1); }
   };
-  setInterval(() => { if (!document.hidden && loggedIn && (loginAccount || accounts().some(a=>a.mode === 'device'))) loadAuth(); },2000);
+  let authTick = 0;   // 2 s while a login is pending, otherwise 10 s (each poll costs device heap)
+  setInterval(() => { if (!document.hidden && loggedIn && (loginAccount || (++authTick % 5 === 0 && accounts().some(a=>a.mode === 'device')))) loadAuth(); },2000);
 }

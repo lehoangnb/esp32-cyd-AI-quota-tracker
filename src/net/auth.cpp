@@ -5,6 +5,7 @@
 #include "oauth_helpers.h"
 #include "config.h"
 #include "net.h"
+#include "http_util.h"
 #include <Preferences.h>
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
@@ -98,8 +99,12 @@ bool erase(int p) {
   bool ok=!prefs.isKey(key(p)) || prefs.remove(key(p)); prefs.end(); return ok;
 }
 // HTTP/1.0 avoids chunk framing; whitelist response fields and never log response bodies.
+// Diagnostics for the last failed transport (shown in the WebUI error, never secrets).
+int s_tls_err = 0; uint32_t s_heap_free = 0, s_heap_blk = 0;
 int post(const char* url, String& body, bool form, JsonDocument& doc) {
-  if(ESP.getMaxAllocHeap()<36000) return -100;
+  bool ready=tls_heap_ready(5000);
+  s_tls_err=0; s_heap_free=ESP.getFreeHeap(); s_heap_blk=ESP.getMaxAllocHeap();
+  if(!ready) return -100;
   WiFiClientSecure client;
   client.setInsecure(); // existing project TLS policy; see USAGE_APIS §7 security limitation
   HTTPClient http; http.useHTTP10(true); http.setReuse(false);
@@ -108,6 +113,7 @@ int post(const char* url, String& body, bool form, JsonDocument& doc) {
   http.addHeader("Content-Type",form?"application/x-www-form-urlencoded":"application/json");
   http.addHeader("Accept","application/json");
   int status=http.POST(body);
+  if(status<0) { char b[8]; s_tls_err=client.lastError(b,sizeof(b)); }
   if(status>0) {
     JsonDocument filter;
     for(const char* k : {"access_token","refresh_token","id_token","expires_in","device_auth_id",
@@ -169,7 +175,14 @@ bool token_result(int p,uint32_t gen,int status,JsonDocument& d,bool refresh) {
   bool invalid=!strcmp(error,"invalid_grant") || !strcmp(error,"refresh_token_reused") ||
                !strcmp(error,"refresh_token_expired") || !strcmp(error,"refresh_token_invalid");
   if(invalid) fail(p,gen,"login again",true);
-  else { char e[48]; snprintf(e,sizeof(e),"OAuth HTTP %d",status); fail(p,gen,e); }
+  else {
+    char e[48];
+    if(status==-100) snprintf(e,sizeof(e),"low memory %uk/%uk, retry",(unsigned)(s_heap_free/1024),(unsigned)(s_heap_blk/1024));
+    else if(status<0) snprintf(e,sizeof(e),"OAuth net %d tls -0x%04X heap %uk/%uk",status,
+                          (unsigned)(-s_tls_err),(unsigned)(s_heap_free/1024),(unsigned)(s_heap_blk/1024));
+    else snprintf(e,sizeof(e),"OAuth HTTP %d",status);
+    log_e("%s", e); fail(p,gen,e);
+  }
   return false;
 }
 void codex_start(int p,uint32_t gen) {

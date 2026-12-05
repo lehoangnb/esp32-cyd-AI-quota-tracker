@@ -14,6 +14,10 @@ struct HttpHeader { const char* name; const char* value; };
 int https_get_json(const char* url, const HttpHeader* hdrs, size_t nhdrs,
                    JsonDocument& doc, const JsonDocument& filter, char* err, size_t errlen);
 
+// mbedTLS here uses 16 KB in + 16 KB out record buffers; a handshake peaks around 45-50 KB.
+// Waits up to `wait_ms` for the WebUI/LVGL to release transient heap. False = still too low.
+bool tls_heap_ready(uint32_t wait_ms);
+
 // ISO-8601 "2026-12-05T10:00:00.123+00:00" / "...Z" -> UTC epoch seconds; 0 if null/invalid.
 uint32_t parse_iso8601(const char* s);
 

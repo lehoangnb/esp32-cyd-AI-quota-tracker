@@ -348,7 +348,7 @@ void fmt_reset(char* b, size_t n, uint32_t reset) {
 void fmt_ago(char* b, size_t n, uint32_t t) {
   uint32_t now = ui_now();
   if (!t) { snprintf(b, n, "never"); return; }
-  if (!now) { snprintf(b, n, "--"); return; }
+  if (!now || t < 1700000000UL) { snprintf(b, n, "--"); return; }   // pre-SNTP stamp
   int32_t d = (int32_t)(now - t);
   if (d < 45) { snprintf(b, n, "just now"); return; }
   char tmp[16];

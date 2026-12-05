@@ -1,7 +1,7 @@
 // Display + touch + LVGL port for ESP32-3248S035. Owner: W2.
 //
 // Flush path: LVGL renders RGB565 big-endian (LV_COLOR_16_SWAP=1) into two DMA-capable partial
-// buffers (480 x 20 px each). flush_cb hands the buffer to LovyanGFX pushImageDMA as swap565_t
+// buffers (480 x 10 px each). flush_cb hands the buffer to LovyanGFX pushImageDMA as swap565_t
 // (no conversion, DMA streams straight from the LVGL buffer) and returns immediately, so LVGL
 // renders the next band while the previous one is on the wire. The SPI transaction is closed
 // on the last band of every refresh (endWrite waits for DMA), which releases HSPI for the
@@ -18,7 +18,7 @@
 
 #define DISP_W 480
 #define DISP_H 320
-#define DISP_BUF_LINES 20
+#define DISP_BUF_LINES 10   // 2 x 9.6 KB; 20 lines starved mbedTLS of heap
 
 static LGFX_CYD35          lcd;
 static lv_disp_draw_buf_t  s_draw_buf;

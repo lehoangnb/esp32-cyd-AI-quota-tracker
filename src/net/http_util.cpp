@@ -2,14 +2,25 @@
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 
-// Minimum contiguous heap needed for an mbedTLS session (16 KB in-record buffer + handshake).
+// Measured on the CYD: handshakes failed (BIGNUM/ECP/SSL alloc) when the WebUI was loading and
+// total free heap dipped; require headroom for the session plus concurrent web requests.
 static const uint32_t TLS_MIN_BLOCK = 36000;
+static const uint32_t TLS_MIN_FREE = 64000;
+
+bool tls_heap_ready(uint32_t wait_ms) {
+  uint32_t t0 = millis();
+  for (;;) {
+    if (ESP.getFreeHeap() >= TLS_MIN_FREE && ESP.getMaxAllocHeap() >= TLS_MIN_BLOCK) return true;
+    if (millis() - t0 >= wait_ms) return false;
+    vTaskDelay(pdMS_TO_TICKS(100));
+  }
+}
 
 int https_get_json(const char* url, const HttpHeader* hdrs, size_t nhdrs,
                    JsonDocument& doc, const JsonDocument& filter, char* err, size_t errlen) {
   err[0] = 0;
-  if (ESP.getMaxAllocHeap() < TLS_MIN_BLOCK) {
-    snprintf(err, errlen, "low memory (%u)", (unsigned)ESP.getMaxAllocHeap());
+  if (!tls_heap_ready(3000)) {
+    snprintf(err, errlen, "low memory (%u/%u)", (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
     return -100;
   }
   WiFiClientSecure client;
@@ -29,7 +40,11 @@ int https_get_json(const char* url, const HttpHeader* hdrs, size_t nhdrs,
   }
   int code = http.GET();
   if (code != 200) {
-    if (code < 0) snprintf(err, errlen, "%s", HTTPClient::errorToString(code).c_str());
+    if (code < 0) {
+      char b[8]; int tls = client.lastError(b, sizeof(b));
+      if (tls) snprintf(err, errlen, "%s (tls -0x%04X)", HTTPClient::errorToString(code).c_str(), (unsigned)(-tls));
+      else snprintf(err, errlen, "%s", HTTPClient::errorToString(code).c_str());
+    }
     else snprintf(err, errlen, "HTTP %d", code);
     http.end();
     return code;

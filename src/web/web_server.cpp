@@ -25,7 +25,7 @@ static const size_t MAX_BODY = 57344;
 // ---------------- helpers ----------------
 
 static void send_json(AsyncWebServerRequest* req, int code, const JsonDocument& doc) {
-  if(doc.overflowed()) { req->send(503,"application/json","{\"error\":\"out of memory\"}"); return; }
+  if(doc.overflowed() || ESP.getMaxAllocHeap() < measureJson(doc) + 4096) { req->send(503,"application/json","{\"error\":\"out of memory\"}"); return; }
   AsyncResponseStream* res = req->beginResponseStream("application/json", measureJson(doc));
   res->setCode(code);
   res->addHeader("Cache-Control", "no-store");
