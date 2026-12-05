@@ -3,22 +3,22 @@
 //! (macOS), GTK main loop (Linux, `--features tray`). Headless Linux builds have no tray.
 #![cfg_attr(not(has_tray), allow(dead_code, unused_imports))]
 
-use crate::bridge::{Bridge, Outcome, Provider};
+use crate::bridge::{Bridge, Outcome};
 use crate::normalize::{clip, Push};
 use crate::settings::{self, Args};
+use std::collections::HashMap;
 
-/// Last known state per provider, shared with the UI thread.
+/// Last known state per account, shared with the UI thread.
 #[derive(Default, Clone, Debug)]
-pub struct ProvStatus {
+pub struct AccountStatus {
     pub last: Option<Push>,
     pub error: Option<String>,
 }
 
 #[derive(Clone, Debug)]
 pub struct Status {
-    pub claude: ProvStatus,
-    pub codex: ProvStatus,
-    pub enabled: Vec<Provider>,
+    pub accounts: HashMap<String, AccountStatus>,
+    pub enabled: Vec<String>,
     pub device: Option<Result<String, String>>,
     pub device_url: String,
     pub warn_pct: f64,
@@ -29,9 +29,8 @@ pub struct Status {
 impl Default for Status {
     fn default() -> Self {
         Status {
-            claude: ProvStatus::default(),
-            codex: ProvStatus::default(),
-            enabled: vec![Provider::Claude, Provider::Codex],
+            accounts: HashMap::new(),
+            enabled: vec!["claude".into(), "codex".into()],
             device: None,
             device_url: settings::DEFAULT_DEVICE.into(),
             warn_pct: 75.0,
@@ -42,19 +41,10 @@ impl Default for Status {
 }
 
 impl Status {
-    pub fn prov(&self, p: Provider) -> &ProvStatus {
-        match p {
-            Provider::Claude => &self.claude,
-            Provider::Codex => &self.codex,
-        }
-    }
-
     pub fn apply(&mut self, outs: &[Outcome]) {
+        self.accounts.retain(|id,_| self.enabled.contains(id));
         for o in outs {
-            let ps = match o.provider {
-                Provider::Claude => &mut self.claude,
-                Provider::Codex => &mut self.codex,
-            };
+            let ps = self.accounts.entry(o.account.clone()).or_default();
             match &o.result {
                 Ok(p) => {
                     ps.last = Some(p.clone());
@@ -70,47 +60,27 @@ impl Status {
         self.rev += 1;
     }
 
-    /// Highest known 5h/7d percent over enabled providers.
+    /// Highest known 5h/7d percent over enabled accounts.
     pub fn max_pct(&self) -> Option<f64> {
         self.enabled
             .iter()
-            .filter_map(|p| self.prov(*p).last.as_ref())
+            .filter_map(|id| self.accounts.get(id)?.last.as_ref())
             .flat_map(|p| [p.five_hour.pct, p.seven_day.pct])
             .filter(|v| *v >= 0.0)
             .fold(None, |m: Option<f64>, v| Some(m.map_or(v, |m| m.max(v))))
     }
 
     pub fn tooltip(&self) -> String {
-        let pct = |v: f64| if v < 0.0 { "?".to_string() } else { format!("{v:.0}%") };
-        let parts: Vec<String> = self
-            .enabled
-            .iter()
-            .map(|p| {
-                let name = match p {
-                    Provider::Claude => "Claude",
-                    Provider::Codex => "Codex",
-                };
-                let st = self.prov(*p);
-                match (&st.last, &st.error) {
-                    (Some(l), err) => format!(
-                        "{name} 5h {} / 7d {}{}",
-                        pct(l.five_hour.pct),
-                        pct(l.seven_day.pct),
-                        if err.is_some() { " (!)" } else { "" }
-                    ),
-                    (None, Some(e)) => format!("{name}: {}", clip(e, 34)),
-                    (None, None) => format!("{name} --"),
-                }
-            })
-            .collect();
-        let mut tip = parts.join(" | ");
+        let mut tip = self.enabled.iter().map(|id| self.line(id)).collect::<Vec<_>>().join(" | ");
+        // Windows permits 127 UTF-16 units. Keep every id when detailed lines will not fit;
+        // the menu always contains full per-account percentages and errors.
+        if tip.len() > 100 { tip = format!("{} | max {}",self.enabled.join(", "),self.max_pct().map(|v| format!("{v:.0}%")).unwrap_or_else(|| "?".into())); }
         match &self.device {
-            Some(Err(e)) if e.contains("api-key") => tip.push_str("\nDevice: bad API key"),
-            Some(Err(_)) => tip.push_str("\nDevice unreachable"),
+            Some(Err(e)) if e.contains("api-key") => tip.push_str(" | bad API key"),
+            Some(Err(_)) => tip.push_str(" | offline"),
             _ => {}
         }
-        // NOTIFYICONDATA tooltip limit is 128 UTF-16 units.
-        clip(&tip, 127)
+        clip(&tip,127)
     }
 
     pub fn color(&self) -> [u8; 3] {
@@ -160,18 +130,12 @@ pub fn icon_rgba(pct: Option<f64>, color: [u8; 3]) -> Vec<u8> {
 }
 
 impl Status {
-    /// One menu line per provider (macOS / Linux menus; Linux has no tooltips).
+    /// One menu line per account (Linux has no tooltips).
     #[cfg_attr(windows, allow(dead_code))]
-    pub fn line(&self, p: Provider) -> String {
+    pub fn line(&self, name: &str) -> String {
         let pct = |v: f64| if v < 0.0 { "?".to_string() } else { format!("{v:.0}%") };
-        let name = match p {
-            Provider::Claude => "Claude",
-            Provider::Codex => "Codex",
-        };
-        if !self.enabled.contains(&p) {
-            return format!("{name}: off");
-        }
-        let st = self.prov(p);
+        if !self.enabled.iter().any(|id| id == name) { return format!("{name}: off"); }
+        let Some(st) = self.accounts.get(name) else { return format!("{name}: --"); };
         match (&st.last, &st.error) {
             (Some(l), err) => format!(
                 "{name}: 5h {} / 7d {}{}",
@@ -230,7 +194,7 @@ mod app {
             }
             let (_, outs) = bridge.run_cycle(&s, false, &mut |_| {});
             if let Ok(mut st) = status.lock() {
-                st.enabled = Bridge::providers(&s);
+                st.enabled = Bridge::accounts(&s).into_iter().map(|a| a.id).collect();
                 st.device_url = bridge.device.active.clone().unwrap_or_else(|| s.devices[0].clone());
                 st.warn_pct = s.warn_pct;
                 st.crit_pct = s.crit_pct;
@@ -238,7 +202,7 @@ mod app {
             }
             wake();
             match rx.recv_timeout(bridge.next_delay(s.interval)) {
-                Ok(Cmd::Refresh) => info!("refresh requested"),
+                Ok(Cmd::Refresh) => { bridge.refresh(); info!("refresh requested"); }
                 Ok(Cmd::Quit) | Err(RecvTimeoutError::Disconnected) => break,
                 Err(RecvTimeoutError::Timeout) => {}
             }
@@ -247,8 +211,9 @@ mod app {
 
     pub struct TrayApp {
         tray: TrayIcon,
+        menu: Menu,
         login: CheckMenuItem,
-        /// Status lines at the top of the menu (macOS / Linux only).
+        /// Status lines at the top of the menu, updated when the account list changes.
         lines: Vec<MenuItem>,
         status: Arc<Mutex<Status>>,
         cmd_tx: Sender<Cmd>,
@@ -271,7 +236,7 @@ mod app {
                 if s.api_key.is_some() { "set" } else { "not set" }
             );
             let status = Arc::new(Mutex::new(Status {
-                enabled: Bridge::providers(&s),
+                enabled: Bridge::accounts(&s).into_iter().map(|a| a.id).collect(),
                 device_url: s.devices[0].clone(),
                 warn_pct: s.warn_pct,
                 crit_pct: s.crit_pct,
@@ -280,15 +245,9 @@ mod app {
             let initial = status.lock().map(|s| s.clone()).unwrap_or_default();
 
             let menu = Menu::new();
-            let lines: Vec<MenuItem> = if cfg!(windows) {
-                Vec::new()
-            } else {
-                vec![
-                    MenuItem::with_id("st_claude", initial.line(Provider::Claude), false, None),
-                    MenuItem::with_id("st_codex", initial.line(Provider::Codex), false, None),
-                    MenuItem::with_id("st_device", initial.device_line(), false, None),
-                ]
-            };
+            let lines: Vec<MenuItem> = initial.enabled.iter().enumerate().map(|(i,id)|
+                MenuItem::with_id(format!("st_{i}"),initial.line(id),false,None))
+                .chain(std::iter::once(MenuItem::with_id("st_device",initial.device_line(),false,None))).collect();
             let open = MenuItem::with_id("open", "Open dashboard", true, None);
             let refresh = MenuItem::with_id("refresh", "Refresh now", true, None);
             let login = CheckMenuItem::with_id("login", "Run at login", true, P::autostart_enabled(), None);
@@ -327,7 +286,7 @@ mod app {
                 }
             }));
 
-            let mut builder = TrayIconBuilder::new().with_menu(Box::new(menu)).with_tooltip("AIQ Bridge: starting...");
+            let mut builder = TrayIconBuilder::new().with_menu(Box::new(menu.clone())).with_tooltip("AIQ Bridge: starting...");
             if let Some(icon) = make_icon(&initial) {
                 builder = builder.with_icon(icon);
             }
@@ -338,6 +297,7 @@ mod app {
             let handle = std::thread::spawn(move || worker(worker_args, worker_status, cmd_rx, wake));
             Ok(TrayApp {
                 tray,
+                menu,
                 login,
                 lines,
                 status,
@@ -392,14 +352,19 @@ mod app {
                 self.shown_rev = st.rev;
                 let _ = self.tray.set_tooltip(Some(st.tooltip()));
                 let _ = self.tray.set_icon(make_icon(&st));
-                if !self.lines.is_empty() {
-                    let texts = [st.line(Provider::Claude), st.line(Provider::Codex), st.device_line()];
-                    for (item, text) in self.lines.iter().zip(texts) {
-                        item.set_text(text);
+                let texts: Vec<String> = st.enabled.iter().map(|id| st.line(id)).chain(std::iter::once(st.device_line())).collect();
+                if self.lines.len() != texts.len() {
+                    for item in self.lines.drain(..) { let _ = self.menu.remove(&item); }
+                    for (i,text) in texts.iter().enumerate() {
+                        let item = MenuItem::with_id(format!("st_{i}"),text,false,None);
+                        let _ = self.menu.insert(&item,i);
+                        self.lines.push(item);
                     }
-                    // Menu-bar / indicator label next to the icon.
-                    self.tray.set_title(st.max_pct().map(|v| format!("{v:.0}%")));
+                } else {
+                    for (item,text) in self.lines.iter().zip(&texts) { item.set_text(text); }
                 }
+                if !cfg!(windows) { self.tray.set_title(st.max_pct().map(|v| format!("{v:.0}%"))); }
+
             }
             true
         }
@@ -582,33 +547,33 @@ mod tests {
     #[test]
     fn tooltip_and_color() {
         let mut st = Status::default();
-        assert_eq!(st.tooltip(), "Claude -- | Codex --");
+        assert_eq!(st.tooltip(), "claude: -- | codex: --");
         assert_eq!(st.color(), [0x6B, 0x72, 0x80]);
         st.apply(&[
-            Outcome { provider: Provider::Claude, result: Ok(push("claude", 24.3, 23.0)), push: Some(Ok("x".into())) },
-            Outcome { provider: Provider::Codex, result: Ok(push("codex", 29.0, 10.0)), push: Some(Ok("x".into())) },
+            Outcome { account: "claude".into(), result: Ok(push("claude", 24.3, 23.0)), push: Some(Ok("x".into())) },
+            Outcome { account: "codex".into(), result: Ok(push("codex", 29.0, 10.0)), push: Some(Ok("x".into())) },
         ]);
-        assert_eq!(st.tooltip(), "Claude 5h 24% / 7d 23% | Codex 5h 29% / 7d 10%");
+        assert_eq!(st.tooltip(), "claude: 5h 24% / 7d 23% | codex: 5h 29% / 7d 10%");
         assert_eq!(st.color(), [0x22, 0xC5, 0x5E]);
-        st.apply(&[Outcome { provider: Provider::Claude, result: Err("rate limited (429)".into()), push: Some(Err("dev: timeout".into())) }]);
-        assert_eq!(st.tooltip(), "Claude 5h 24% / 7d 23% (!) | Codex 5h 29% / 7d 10%\nDevice unreachable");
-        st.apply(&[Outcome { provider: Provider::Codex, result: Ok(push("codex", 80.0, 91.0)), push: None }]);
+        st.apply(&[Outcome { account: "claude".into(), result: Err("rate limited (429)".into()), push: Some(Err("dev: timeout".into())) }]);
+        assert_eq!(st.tooltip(), "claude: 5h 24% / 7d 23% (!) | codex: 5h 29% / 7d 10% | offline");
+        st.apply(&[Outcome { account: "codex".into(), result: Ok(push("codex", 80.0, 91.0)), push: None }]);
         assert_eq!(st.color(), [0xEF, 0x44, 0x44]);
-        st.apply(&[Outcome { provider: Provider::Codex, result: Ok(push("codex", 80.0, -1.0)), push: None }]);
+        st.apply(&[Outcome { account: "codex".into(), result: Ok(push("codex", 80.0, -1.0)), push: None }]);
         assert_eq!(st.color(), [0xF5, 0x9E, 0x0B]);
     }
 
     #[test]
     fn menu_lines() {
-        let mut st = Status { enabled: vec![Provider::Claude], device_url: "http://aiq.local".into(), ..Status::default() };
-        assert_eq!(st.line(Provider::Claude), "Claude: --");
-        assert_eq!(st.line(Provider::Codex), "Codex: off");
+        let mut st = Status { enabled: vec!["claude".into()], device_url: "http://aiq.local".into(), ..Status::default() };
+        assert_eq!(st.line("claude"), "claude: --");
+        assert_eq!(st.line("codex"), "codex: off");
         assert_eq!(st.device_line(), "Device: --");
-        st.apply(&[Outcome { provider: Provider::Claude, result: Ok(push("claude", 24.3, -1.0)), push: Some(Ok("x".into())) }]);
-        assert_eq!(st.line(Provider::Claude), "Claude: 5h 24% / 7d ?");
+        st.apply(&[Outcome { account: "claude".into(), result: Ok(push("claude", 24.3, -1.0)), push: Some(Ok("x".into())) }]);
+        assert_eq!(st.line("claude"), "claude: 5h 24% / 7d ?");
         assert_eq!(st.device_line(), "Device: ok (http://aiq.local)");
-        st.apply(&[Outcome { provider: Provider::Claude, result: Err("e".into()), push: Some(Err("401 bad api-key".into())) }]);
-        assert_eq!(st.line(Provider::Claude), "Claude: 5h 24% / 7d ? (!)");
+        st.apply(&[Outcome { account: "claude".into(), result: Err("e".into()), push: Some(Err("401 bad api-key".into())) }]);
+        assert_eq!(st.line("claude"), "claude: 5h 24% / 7d ? (!)");
         assert_eq!(st.device_line(), "Device: bad API key");
     }
 
@@ -618,5 +583,17 @@ mod tests {
         assert_eq!(px.len(), (ICON_SIZE * ICON_SIZE * 4) as usize);
         assert!(px.chunks(4).any(|p| p[3] == 255));
         assert_eq!(icon_rgba(None, [0, 0, 0]).len(), px.len());
+    }
+
+    #[test]
+    fn six_accounts_and_two_of_same_provider() {
+        let mut st = Status { enabled: (0..6).map(|i| format!("account_id_{i}")).collect(), ..Status::default() };
+        for i in 0..6 {
+            st.apply(&[Outcome { account: format!("account_id_{i}"), result: Ok(push("claude",if i == 5 {95.0} else {10.0},20.0)), push:None }]);
+        }
+        assert_eq!(st.accounts.len(),6);
+        for id in &st.enabled { assert!(st.tooltip().contains(id)); assert!(st.line(id).contains("5h")); }
+        assert_eq!(st.color(),[0xEF,0x44,0x44]);
+        assert_eq!(st.accounts["account_id_0"].last.as_ref().unwrap().five_hour.pct,10.0);
     }
 }

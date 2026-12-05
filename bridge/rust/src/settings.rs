@@ -2,6 +2,7 @@
 //! Precedence: flag > env var > config file > default.
 
 use std::path::{Path, PathBuf};
+use crate::bridge::Provider;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const DEFAULT_DEVICE: &str = "http://aiq.local";
@@ -37,6 +38,7 @@ USAGE: aiq-bridge [options]
   --uninstall-service   remove it again
   --claude-creds PATH   Claude .credentials.json (env AIQ_CLAUDE_CREDS)
   --codex-auth PATH     Codex auth.json (env AIQ_CODEX_AUTH)
+  --account SPEC        provider|device_account_id|path (repeatable; replaces config accounts)
   --config PATH         config file (default {cfg})
   --log-file PATH       log file (default {log})
   -v / -vv              info / debug logging
@@ -63,6 +65,11 @@ crit_pct = 90
 # (Windows example: 'C:\Users\you\.claude\.credentials.json'; macOS default is the Keychain)
 # claude_creds = '/home/you/.claude/.credentials.json'
 # codex_auth = '/home/you/.codex/auth.json'
+# Repeated account lines replace the two legacy defaults; --only still filters by provider.
+# id: 1..12 lowercase a-z, digits, _ or -. CLI --account replaces this entire list.
+# Use literal single quotes for Windows paths. Each id must exist in the device WebUI.
+# account = 'claude|work|C:\Users\you\.claude-work\.credentials.json'
+# account = 'codex|home|C:\Users\you\.codex-home\auth.json'
 "#;
 
 #[derive(Default, Debug, Clone)]
@@ -76,6 +83,7 @@ pub struct Args {
     pub console: bool,
     pub claude_creds: Option<PathBuf>,
     pub codex_auth: Option<PathBuf>,
+    pub accounts: Vec<Account>,
     pub config: Option<PathBuf>,
     pub log_file: Option<PathBuf>,
     pub verbose: u8,
@@ -121,6 +129,7 @@ pub fn parse_args<I: IntoIterator<Item = String>>(it: I) -> Result<Args, String>
             }
             "--claude-creds" => a.claude_creds = Some(val("--claude-creds")?.into()),
             "--codex-auth" => a.codex_auth = Some(val("--codex-auth")?.into()),
+            "--account" => a.accounts.push(parse_account(&val("--account")?)?),
             "--config" => a.config = Some(val("--config")?.into()),
             "--log-file" => a.log_file = Some(val("--log-file")?.into()),
             "--once" => a.once = true,
@@ -135,6 +144,7 @@ pub fn parse_args<I: IntoIterator<Item = String>>(it: I) -> Result<Args, String>
             other => return Err(format!("unknown argument: {other}")),
         }
     }
+    validate_accounts(&a.accounts)?;
     Ok(a)
 }
 
@@ -149,6 +159,7 @@ pub struct FileConfig {
     pub crit_pct: Option<f64>,
     pub claude_creds: Option<String>,
     pub codex_auth: Option<String>,
+    pub accounts: Vec<String>,
 }
 
 fn strip_comment(line: &str) -> &str {
@@ -216,6 +227,7 @@ pub fn parse_config(text: &str) -> FileConfig {
             "crit_pct" => c.crit_pct = v.parse().ok(),
             "claude_creds" => c.claude_creds = non_empty(v),
             "codex_auth" => c.codex_auth = non_empty(v),
+            "account" => c.accounts.push(v),
             _ => {}
         }
     }
@@ -244,6 +256,37 @@ pub fn ensure_config_file(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Explicit accounts use files; legacy accounts retain environment/secure-store discovery.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Account {
+    pub provider: Provider,
+    pub id: String,
+    pub path: Option<PathBuf>,
+}
+
+pub fn parse_account(spec: &str) -> Result<Account, String> {
+    let mut parts = spec.splitn(3, '|');
+    let provider = match parts.next() {
+        Some("claude") => Provider::Claude,
+        Some("codex") => Provider::Codex,
+        _ => return Err("account provider must be claude or codex".into()),
+    };
+    let id = parts.next().unwrap_or_default();
+    if id.is_empty() || id.len() > 12 || !id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-') {
+        return Err("account id must match [a-z0-9_-]{1,12}".into());
+    }
+    let path = parts.next().filter(|p| !p.trim().is_empty()).ok_or("account needs a credentials file path")?;
+    Ok(Account { provider, id: id.into(), path: Some(path.into()) })
+}
+
+fn validate_accounts(accounts: &[Account]) -> Result<(), String> {
+    let mut ids = std::collections::HashSet::new();
+    for a in accounts {
+        if !ids.insert(&a.id) { return Err(format!("duplicate account id: {}",a.id)); }
+    }
+    Ok(())
+}
+
 /// Fully resolved settings for one cycle.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
@@ -255,6 +298,7 @@ pub struct Settings {
     pub crit_pct: f64,
     pub claude_creds: Option<PathBuf>,
     pub codex_auth: Option<PathBuf>,
+    pub accounts: Vec<Account>,
     pub config_error: Option<String>,
 }
 
@@ -264,7 +308,7 @@ fn env_nonempty(k: &str) -> Option<String> {
 
 pub fn resolve(args: &Args) -> Settings {
     let path = config_path(args);
-    let (fc, config_error) = match std::fs::read(&path) {
+    let (fc, mut config_error) = match std::fs::read(&path) {
         Ok(bytes) => (parse_config(&String::from_utf8_lossy(&bytes)), None),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => (FileConfig::default(), None),
         Err(e) => (FileConfig::default(), Some(format!("cannot read {}: {e}", path.display()))),
@@ -278,8 +322,16 @@ pub fn resolve(args: &Args) -> Settings {
         .unwrap_or(120)
         .max(30);
     let devices = vec![device.unwrap_or_else(|| DEFAULT_DEVICE.to_string()).trim_end_matches('/').to_string()];
+    let accounts = if args.accounts.is_empty() {
+        match fc.accounts.iter().map(|s| parse_account(s)).collect::<Result<Vec<_>,_>>() {
+            Ok(list) => list,
+            Err(e) => { config_error = Some(e); Vec::new() }
+        }
+    } else { args.accounts.clone() };
+    if let Err(e) = validate_accounts(&accounts) { config_error = Some(e); }
     Settings {
         devices,
+        accounts,
         api_key: api_key.filter(|k| !k.is_empty()),
         interval,
         only: args.only.clone().or(fc.only),
@@ -336,5 +388,42 @@ mod tests {
         assert_eq!(t.device.as_deref(), Some("http://aiq.local"));
         assert_eq!(t.api_key, None);
         assert_eq!(t.interval, Some(120));
+    }
+
+    #[test]
+    fn repeated_accounts_and_cli_override() {
+        let c = parse_config("claude_creds = 'old.json'\ncodex_auth = 'old-auth.json'\naccount = 'claude|work|C:\\Users\\me\\.claude-work\\.credentials.json'\naccount = 'codex|home|/tmp/codex/auth.json'\n");
+        assert_eq!(c.accounts.len(), 2);
+        let work = parse_account(&c.accounts[0]).unwrap();
+        assert_eq!(work.id, "work");
+        assert_eq!(work.path.unwrap(), PathBuf::from(r"C:\Users\me\.claude-work\.credentials.json"));
+        assert_eq!(c.claude_creds.as_deref(), Some("old.json"));
+        assert_eq!(c.codex_auth.as_deref(), Some("old-auth.json"));
+        let a = args(&["--account", "claude|one|one.json", "--account=claude|two|two.json"]).unwrap();
+        assert_eq!(a.accounts.len(), 2);
+        assert!(args(&["--account", "claude|same|a", "--account", "codex|same|b"]).is_err());
+        for invalid in ["other|x|a", "claude||a", "claude|UPPER|a", "codex|1234567890123|a", "codex|x|", "claude|bad.id|a"] {
+            assert!(parse_account(invalid).is_err(), "{invalid}");
+        }
+        assert!(parse_config(CONFIG_TEMPLATE).accounts.is_empty());
+    }
+
+    #[test]
+    fn resolve_accounts_precedence_and_validation() {
+        let path = std::env::temp_dir().join(format!("aiq-accounts-{}.toml",std::process::id()));
+        std::fs::write(&path,"account = 'claude|work|a.json'\naccount = 'codex|home|b.json'\n").unwrap();
+        let mut a = Args { config:Some(path.clone()), ..Args::default() };
+        let s = resolve(&a);
+        assert!(s.config_error.is_none());
+        assert_eq!(s.accounts.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),["work","home"]);
+        a.accounts.push(parse_account("claude|cli|cli.json").unwrap());
+        assert_eq!(resolve(&a).accounts[0].id,"cli");
+        assert_eq!(resolve(&a).accounts.len(),1);
+        std::fs::write(&path,"account = 'claude|same|a'\naccount = 'codex|same|b'\n").unwrap();
+        a.accounts.clear();
+        assert!(resolve(&a).config_error.unwrap().contains("duplicate"));
+        std::fs::write(&path,"account = 'other|bad|a'\n").unwrap();
+        assert!(resolve(&a).config_error.unwrap().contains("provider"));
+        std::fs::remove_file(&path).unwrap();
     }
 }

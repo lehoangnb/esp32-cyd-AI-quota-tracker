@@ -63,9 +63,28 @@ Bridge không làm mới token (tránh đăng xuất CLI) — các CLI tự làm
 **Chế độ direct:** dán access token vào WebUI, mạch tự gọi API. Token Claude hết hạn sau vài giờ,
 nên chỉ dùng để thử. Chi tiết API: [docs/USAGE_APIS.md](docs/USAGE_APIS.md).
 
+## Multiple accounts
+
+Tối đa **6 tài khoản** Claude/Codex. WebUI → **Cài đặt → Tài khoản** để thêm, đặt nhãn ASCII
+(16 ký tự), bật/tắt, đổi chế độ, đăng nhập từng tài khoản, sắp xếp lên/xuống hoặc xóa; bấm **Lưu**.
+TFT có trang riêng cho mỗi tài khoản đang bật. Overview luân phiên theo cặp; vuốt dọc để đổi cặp,
+chạm để tạm dừng 30 giây. Chỉnh **Luân phiên tài khoản trên tổng quan** và thời gian 3–60 giây
+trong cài đặt màn hình. WebUI hiển thị thẻ và lịch sử 96 mẫu × 15 phút cho từng tài khoản.
+
+Với chế độ push, dùng ID trong tab Bridge để thêm các dòng vào cấu hình Rust bridge:
+
+```toml
+account = 'claude|work|C:\Users\me\.claude-work\.credentials.json'
+account = 'codex|home|C:\Users\me\.codex-home\auth.json'
+```
+
+Danh sách này thay thế hai tài khoản mặc định của bridge. Không có dòng `account` thì
+`claude_creds` / `codex_auth` vẫn gửi tới ID `claude` / `codex` như trước. Hướng dẫn nhiều phiên CLI:
+[bridge/README.md](bridge/README.md#multiple-accounts).
+
 ## Màn hình
 
-Overview · Claude · Codex · Weather · System — vuốt trái/phải, chạm chấm trang, nhấn giữ thanh trên
+Overview · mỗi tài khoản đang bật · Weather · System — vuốt trái/phải, chạm chấm trang, nhấn giữ thanh trên
 để vào System; tự chuyển trang (tắt được). Tự giảm sáng ban đêm; LED RGB báo xanh/vàng/đỏ theo ngưỡng.
 
 ## Hiệu chỉnh trên phần cứng
@@ -80,7 +99,7 @@ Overview · Claude · Codex · Weather · System — vuốt trái/phải, chạm
 |---|---|
 | `src/net/` | WiFi/AP captive portal, NTP, thời tiết, fetch Claude/Codex, lịch sử |
 | `src/web/` | REST API (`/api/status`, `/api/config`, `/api/push`, `/api/history`, ...) |
-| `src/display/`, `src/ui/` | LovyanGFX + LVGL 8, 5 màn hình, đồ thị |
+| `src/display/`, `src/ui/` | LovyanGFX + LVGL 8, trang tài khoản động, đồ thị |
 | `web/` | WebUI (HTML/CSS/JS thuần, không CDN) |
 | `bridge/rust/` | `aiq-bridge` — app Rust (Windows/macOS/Linux) đẩy usage lên mạch |
 | `docs/` | `CONTRACT.md` (kiến trúc, API), `USAGE_APIS.md` |

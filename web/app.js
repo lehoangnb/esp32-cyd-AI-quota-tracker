@@ -102,7 +102,9 @@ const loc = () => lang === 'vi' ? 'vi-VN' : 'en-GB';
 
 /* ---------------- state ---------------- */
 let S = null, CFG = null, skew = 0, snap = '', firstStatus = true;
-const H = { claude: null, codex: null };
+const H = Object.create(null);
+const accounts = () => S?.accounts || [];
+const accountById = id => accounts().find(a => a.id === id);
 const now = () => Date.now() / 1000 + skew;
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const thr = () => { const a = (S && S.alerts) || {}; return { w: a.warn_pct || 75, c: a.crit_pct || 90 }; };
@@ -344,15 +346,20 @@ function ringSvg(key) {
     `<div class="gc"><b>--<small>%</small></b><span data-i="${key === 'five_hour' ? 'w5h' : 'w7d'}"></span></div></div><div class="rr">${IC.clock}<span data-reset="0"></span></div></div>`;
 }
 function buildDash() {
-  Object.keys(PROV).forEach(k => {
-    const p = PROV[k], el = $('#card-' + k);
-    el.style.setProperty('--c', p.c); el.style.setProperty('--c2', p.c2);
-    el.innerHTML = `<div class="ph"><span class="pi">${p.ico}</span><div class="pn"><h2>${p.name}</h2><small class="md"></small></div><span class="badge" hidden></span><span class="pill"></span></div>` +
+  const root = $('#accountCards'), signature = JSON.stringify(accounts().map(a => [a.id,a.provider]));
+  if (root.dataset.accounts === signature) return;
+  $$('.chart',root).forEach(c => ro && ro.unobserve(c));
+  root.dataset.accounts = signature;
+  root.innerHTML = accounts().map(a => {
+    const k = a.id, p = PROV[a.provider];
+    return `<article class="card prov" id="card-${k}" style="--c:${p.c};--c2:${p.c2}"><div class="ph"><span class="pi">${p.ico}</span><div class="pn"><h2></h2><small class="md"></small></div><span class="badge" hidden></span><span class="pill"></span></div>` +
       `<div class="login-cta" hidden><p></p><strong class="pending-code"></strong><button type="button" class="btn pri" data-login="${k}"></button></div><div class="rings">${ringSvg('five_hour')}${ringSvg('seven_day')}</div><div class="extra"></div>` +
-      `<div class="sec-h"><span data-i="hist24"></span><span class="legend"><i></i>5h<i class="d"></i>7d</span></div><div class="chart" id="ch-${k}"></div>` +
-      `<div class="pf"><span data-ago="0"></span><span class="err"></span></div>`;
-  });
-  $$('.chart').forEach(c => ro && ro.observe(c));
+      `<div class="sec-h"><span data-i="hist24">${t('hist24')}</span><span class="legend"><i></i>5h<i class="d"></i>7d</span></div><div class="chart" id="ch-${k}"></div>` +
+      `<div class="pf"><span data-ago="0"></span><span class="err"></span></div></article>`;
+  }).join('') || `<p class="muted" data-i="no_accounts">${t('no_accounts')}</p>`;
+  translate(root);
+  $$('.chart',root).forEach(c => ro && ro.observe(c));
+  Object.keys(H).forEach(id => { if (!accountById(id)) delete H[id]; });
 }
 function setRing(r, w, base) {
   const p = w && w.pct != null && w.pct >= 0 ? Math.min(100, w.pct) : null, vl = r.querySelector('.vl'), b = r.querySelector('.gc b');
@@ -379,7 +386,10 @@ function provState(d, k) {
   return ['ok', 'st_ok'];
 }
 function renderProv(k) {
-  const d = (S && S[k]) || {}, el = $('#card-' + k), p = PROV[k];
+  const d = accountById(k), el = $('#card-' + k);
+  if (!d || !el) return;
+  const p = PROV[d.provider];
+  $('h2',el).textContent = d.label || p.name;
   el.classList.toggle('off', d.enabled === false);
   el.querySelector('.md').textContent = t('mode_' + (d.mode || 'push'));
   const needsLogin = d.enabled !== false && d.mode === 'device' && ['none','error','pending'].includes(d.auth);
@@ -387,7 +397,7 @@ function renderProv(k) {
   const cta = $('.login-cta',el); cta.hidden = !needsLogin;
   $('p',cta).textContent = t(d.auth === 'pending' ? 'login_pending' : 'login_required');
   $('button',cta).textContent = t('login_required');
-  $('.pending-code',cta).textContent = d.auth === 'pending' && k === 'codex' ? (AUTH.codex?.user_code || d.user_code || '') : '';
+  $('.pending-code',cta).textContent = d.auth === 'pending' && AUTH.login?.account === k ? (AUTH.login.user_code || '') : '';
   const bd = el.querySelector('.badge'); bd.hidden = !d.plan; bd.textContent = d.plan || '';
   const [cls, key] = provState(d, k), pill = el.querySelector('.pill');
   pill.className = 'pill ' + cls; pill.textContent = t(key); pill.title = d.error || '';
@@ -404,10 +414,13 @@ function renderProv(k) {
   el.querySelector('.pf .err').textContent = d.error || '';
 }
 function renderHist(k) {
-  const h = H[k], el = $('#ch-' + k), p = PROV[k], tn = now(), th = thr();
+  const h = H[k], el = $('#ch-' + k), d = accountById(k);
+  if (!d || !el) return;
+  const p = PROV[d.provider], tn = now(), th = thr(), interval = Number(h?.interval);
+  const span = interval > 0 ? interval * 96 : 86400;
   const pts = ((h && h.points) || []).map(a => ({ t: a[0], v: [a[1] >= 0 ? a[1] : null, a[2] >= 0 ? a[2] : null] }));
   chart(el, {
-    pts, t0: tn - 86400, t1: tn, y: [0, 100], ticks: [0, 25, 50, 75, 100], fy: v => v + '%', xStep: 6,
+    pts, t0: tn - span, t1: tn, y: [0, 100], ticks: [0, 25, 50, 75, 100], fy: v => v + '%', xStep: 6,
     series: [{ c: p.c, area: 1, name: '5h' }, { c: p.c2, dash: 1, name: '7d' }],
     guides: [{ v: th.w, c: '#F59E0B' }, { v: th.c, c: '#EF4444' }],
     tip: q => `<b>${hm(q.t)}</b>` + tipRow(p.c, t('w5h'), q.v[0] == null ? '—' : q.v[0] + '%') + tipRow(p.c2, t('w7d'), q.v[1] == null ? '—' : q.v[1] + '%')
@@ -459,10 +472,12 @@ function renderBridge() {
   const u = devUrl(), keyed = CFG && CFG.api_key;
   $('#brUrl').textContent = u + (S && S.device && !S.device.ap_mode ? '  ·  http://aiq.local' : '');
   $('#brCmd').textContent = `aiq-bridge --device ${u}` + (keyed ? ' --api-key <KEY>' : '');
-  $('#brPush').innerHTML = Object.keys(PROV).map(k => {
-    const d = (S && S[k]) || {}, p = PROV[k], [cls, key] = provState(d, k);
+  $('#brPush').innerHTML = accounts().filter(a => a.mode === 'push').map(d => {
+    const p = PROV[d.provider], [cls, key] = provState(d,d.id);
+    const file = d.provider === 'claude' ? '.credentials.json' : 'auth.json';
+    const line = `account = '${d.provider}|${d.id}|${t('credential_path')}/${file}'`;
     const sub = d.enabled === false ? t('br_off') : d.mode === 'device' ? t('br_device') : d.mode === 'direct' ? t('br_direct') : d.updated ? `${new Date(d.updated * 1000).toLocaleString(loc(), { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' })} · <span data-ago2="${d.updated}">${ago(d.updated)}</span>` : t('never');
-    return `<div class="pr" style="--c:${p.c}"><span class="pi">${p.ico}</span><div><b>${p.name}</b><small>${sub}</small></div><span class="pill ${cls}">${t(key)}</span></div>`;
+    return `<div class="pr" style="--c:${p.c}"><span class="pi">${p.ico}</span><div><b>${esc(d.label || p.name)} · ${esc(d.id)}</b><small>${sub}</small><code class="account-line">${esc(line)}</code></div><span class="pill ${cls}">${t(key)}</span></div>`;
   }).join('');
 }
 function renderSys() {
@@ -488,7 +503,7 @@ function renderAll() {
   $('#devName').textContent = d.name || 'AIQ Dash';
   document.title = (d.name || 'AIQ') + ' · Dash';
   $('#apBanner').hidden = !d.ap_mode;
-  renderProv('claude'); renderProv('codex'); renderWx(); renderBridge(); renderSys(); tick();
+  buildDash(); accounts().forEach(a => { renderProv(a.id); renderHist(a.id); }); renderWx(); renderBridge(); renderSys(); tick();
 }
 function tick() {
   tickAuth();
@@ -513,18 +528,49 @@ const TZ = [
   ['America/Sao_Paulo', '<-03>3', '-3'], ['UTC', 'UTC0', '+0']
 ];
 const form = () => $('#cfgForm');
-function buildSettings() {
-  $('#provSet').innerHTML = Object.keys(PROV).map(k => {
-    const p = PROV[k];
-    return `<fieldset class="card provset" id="ps-${k}" style="--c:${p.c}"><legend><span class="pi">${p.ico}</span><span>${p.name}</span></legend>` +
+function translate(root) {
+  $$('[data-i]',root).forEach(e => { e.textContent = t(e.dataset.i); });
+  $$('[data-ia]',root).forEach(e => { e.setAttribute('aria-label',t(e.dataset.ia)); });
+}
+function buildSettings(list = []) {
+  $('#provSet').innerHTML = list.map((a,i) => {
+    const p = PROV[a.provider], k = `accounts.${i}`, field = (name,key,type='text',attrs='') => `<label class="f"><span data-i="${key}"></span><input type="${type}" data-k="${k}.${name}" ${attrs}></label>`;
+    return `<fieldset class="card provset" data-index="${i}" style="--c:${p.c}"><legend><span class="pi">${p.ico}</span>${p.name} · ${a.id ? esc(a.id) : '<span data-i="new_account"></span>'}</legend>` +
+      `<div class="row account-actions"><button type="button" class="btn" data-move="-1" ${i === 0 ? 'disabled' : ''} data-i="move_up"></button><button type="button" class="btn" data-move="1" ${i === list.length-1 ? 'disabled' : ''} data-i="move_down"></button><button type="button" class="btn danger" data-delete data-i="delete_account"></button></div>` +
       `<label class="sw"><input type="checkbox" data-k="${k}.enabled"><i></i><span data-i="enabled"></span></label>` +
-      `<label class="f"><span data-i="mode"></span><select data-k="${k}.mode">${['device','push','direct'].map(m=>`<option value="${m}" data-i="m_${m}"></option>`).join('')}</select></label>${authPanel(k)}` +
-      `<p class="hint push-only" data-i="push_h"></p><div class="direct-only" style="display:grid;gap:12px"><p class="hint w" data-i="direct_${k}"></p>` +
-      `<label class="f"><span data-i="token"></span><div class="row pw"><input type="password" data-k="${k}.token" autocomplete="new-password" spellcheck="false"><button type="button" class="eye" aria-label="show">${$('.eye').innerHTML}</button></div><small data-i="mask_h"></small></label>` +
-      (k === 'codex' ? `<label class="f"><span data-i="account_id"></span><input data-k="codex.account_id" spellcheck="false" maxlength="64"></label>` : '') +
-      `<label class="f"><span data-i="interval"></span><input type="number" min="1" max="60" data-k="${k}.interval_min" data-t="n"></label></div></fieldset>`;
+      field('label','account_label','text','maxlength="16" pattern="[ -~]{0,16}"') +
+      `<label class="f"><span data-i="provider"></span><input value="${p.name}" readonly></label>` +
+      `<label class="f"><span data-i="mode"></span><select data-k="${k}.mode">${['device','push','direct'].map(m=>`<option value="${m}" data-i="m_${m}"></option>`).join('')}</select></label>` +
+      field('interval_min','interval','number','min="1" max="1440" required') +
+      `<div class="device-only"><button type="button" class="btn pri" data-login="${a.id || ''}" ${a.id ? '' : 'disabled'} data-i="login_t"></button><button type="button" class="btn danger" data-signout="${a.id || ''}" ${a.id ? '' : 'disabled'} data-i="login_logout"></button>${a.id ? '' : `<p class="hint" data-i="save_account"></p>`}</div>` +
+      `<p class="hint push-only" data-i="push_h"></p><div class="direct-only"><p class="hint" data-i="direct_${a.provider}"></p>` + field('token','token','password','autocomplete="new-password" spellcheck="false" maxlength="8192"') + `<small data-i="mask_h"></small>` +
+      (a.provider === 'codex' ? field('account_id','account_id','text','maxlength="128" spellcheck="false"') : '') + '</div></fieldset>';
   }).join('');
-  $$('select.hours').forEach(s => { s.innerHTML = Array.from({ length: 24 }, (_, h) => `<option value="${h}">${String(h).padStart(2, '0')}:00</option>`).join(''); });
+  $('#addAccount').disabled = list.length >= 6;
+  $('#addProvider').disabled = list.length >= 6;
+  translate($('#provSet'));
+  $$('select.hours').forEach(s => { if (!s.options.length) s.innerHTML = Array.from({ length: 24 }, (_, h) => `<option value="${h}">${String(h).padStart(2, '0')}:00</option>`).join(''); });
+}
+let draftAccounts = [];
+function fillAccounts(list) {
+  draftAccounts = list.map(a => ({...a}));
+  buildSettings(draftAccounts);
+  $$('[data-k^="accounts."]',form()).forEach(el => {
+    const a = draftAccounts[+el.dataset.k.split('.')[1]], value = a[el.dataset.k.split('.')[2]];
+    if (el.type === 'checkbox') el.checked = !!value; else el.value = value ?? '';
+  });
+}
+async function editAccounts(button) {
+  const list = collect().accounts, i = +button.closest('[data-index]').dataset.index;
+  if (button.hasAttribute('data-delete')) {
+    if (!await modal({title:t('delete_account'),body:t('delete_account_q',list[i].label || list[i].id || PROV[list[i].provider].name),danger:1})) return;
+    list.splice(i,1);
+  } else {
+    const j = i + Number(button.dataset.move);
+    if (j < 0 || j >= list.length) return;
+    [list[i],list[j]] = [list[j],list[i]];
+  }
+  fillAccounts(list); formChanged();
 }
 function buildTz() {
   const s = $('#tzSel'), v = s.value;
@@ -538,6 +584,7 @@ function rangeFill(r) {
   const o = $(`output[data-for="${r.dataset.k}"]`); if (o) o.textContent = r.value;
 }
 function fillForm(cfg) {
+  fillAccounts(cfg.accounts || []);
   $$('[data-k]', form()).forEach(el => {
     const v = getPath(cfg, el.dataset.k);
     if (v === undefined) return;
@@ -552,7 +599,7 @@ function fillForm(cfg) {
   formChanged(true);
 }
 function collect() {
-  const o = {};
+  const o = {accounts:draftAccounts.map(a => ({...(a.id ? {id:a.id} : {}),provider:a.provider}))};
   $$('[data-k]', form()).forEach(el => {
     const k = el.dataset.k; let v;
     if (el.type === 'radio') { if (!el.checked) return; v = el.value; }
@@ -566,11 +613,12 @@ function collect() {
 }
 function formChanged(reset) {
   const f = form();
-  Object.keys(PROV).forEach(k => {
-    const ps = $('#ps-' + k), en = $(`[data-k="${k}.enabled"]`, ps).checked, mode = $(`[data-k="${k}.mode"]`, ps).value;
+  $$('.provset').forEach(ps => {
+    const en = $('[data-k$=".enabled"]',ps).checked, mode = $('[data-k$=".mode"]',ps).value;
     ps.classList.toggle('dis', !en);
-    $('.direct-only', ps).hidden = mode !== 'direct'; $('.push-only', ps).hidden = mode !== 'push'; $('.device-only',ps).hidden = mode !== 'device';
+    $('.direct-only',ps).hidden = mode !== 'direct'; $('.push-only',ps).hidden = mode !== 'push'; $('.device-only',ps).hidden = mode !== 'device';
   });
+  $('.slide-only',f).hidden = !$('[data-k="display.acc_slide"]',f).checked;
   $('.dim-only', f).hidden = !$('[data-k="display.auto_dim"]', f).checked;
   $('.rot-only', f).hidden = !$('[data-k="display.rotate_screens"]', f).checked;
   const w = +$('.r-warn').value, c = +$('.r-crit').value, tb = $$('#thrPrev i');
@@ -586,6 +634,9 @@ function validate(c) {
   if (!(la >= -90 && la <= 90)) return bad('[data-k="location.lat"]', t('bad_ll'));
   if (!(lo >= -180 && lo <= 180)) return bad('[data-k="location.lon"]', t('bad_ll'));
   if (!(c.alerts.crit_pct > c.alerts.warn_pct)) return bad('.r-crit', t('bad_thr'));
+  for (let i=0;i<c.accounts.length;i++) {
+    if (!/^[ -~]{0,16}$/.test(c.accounts[i].label)) return bad(`[data-k="accounts.${i}.label"]`,t('bad_label'));
+  }
   return true;
 }
 async function loadCfg() {
@@ -673,7 +724,7 @@ function renderLogin() {
 function setSession(token) {
   session = token || ''; LS.set('aiq_session', session);
   loggedIn = !!session;
-  if (!loggedIn) { CFG = null; AUTH = {}; form().reset(); snap = ''; $('#saveBar').classList.remove('dirty'); renderAuth(); }
+  if (!loggedIn) { CFG = null; AUTH = {accounts:{},login:{}}; closeLogin(); fillAccounts([]); form().reset(); snap = ''; $('#saveBar').classList.remove('dirty'); renderAuth(); }
   renderLogin();
 }
 function sessionLost() {
@@ -808,7 +859,11 @@ async function loadStatus() {
   } catch (e) { setConn(false); }
 }
 async function loadHist() {
-  await Promise.all(Object.keys(PROV).map(async k => { try { H[k] = await get('/api/history?provider=' + k); } catch (e) {} renderHist(k); }));
+  // Sequential requests keep the ESP32 response heap bounded with six accounts.
+  for (const a of accounts()) {
+    try { H[a.id] = await get('/api/history?account=' + encodeURIComponent(a.id)); } catch (_) { delete H[a.id]; }
+    renderHist(a.id);
+  }
 }
 
 /* ---------------- shell: tabs, theme, language ---------------- */
@@ -832,13 +887,15 @@ function applyLang() {
   document.documentElement.lang = lang;
   $$('[data-i]').forEach(e => { e.textContent = t(e.dataset.i); });
   $$('[data-ip]').forEach(e => { e.placeholder = t(e.dataset.ip); });
+  $$('[data-ia]').forEach(e => { e.setAttribute('aria-label',t(e.dataset.ia)); });
   $('#langBtn').textContent = lang === 'vi' ? 'EN' : 'VI';
   $('#langSel').value = lang;
   buildTz();
   renderAuth();
   renderLogin();
   if (S) renderAll();
-  Object.keys(PROV).forEach(k => H[k] && renderHist(k));
+  accounts().forEach(a => { H[a.id] && renderHist(a.id); });
+  translate($('#accountCards'));
 }
 function setLang(l) { lang = l === 'en' ? 'en' : 'vi'; LS.set('aiq_lang', lang); applyLang(); if (S) setConn(true); }
 
@@ -864,6 +921,13 @@ function init() {
   f.addEventListener('input', e => { if (e.target.type === 'range') rangeFill(e.target); if (e.target.classList.contains('r-warn') || e.target.classList.contains('r-crit')) fixThr(e.target); formChanged(); });
   f.addEventListener('change', () => formChanged());
   f.addEventListener('submit', save);
+  $('#addAccount').onclick = () => {
+    const list = collect().accounts;
+    if (list.length >= 6) return;
+    list.push({provider:$('#addProvider').value,label:'',enabled:true,mode:'push',interval_min:5,token:'',account_id:''});
+    fillAccounts(list); formChanged();
+  };
+  $('#provSet').addEventListener('click',e => { const b=e.target.closest('[data-move],[data-delete]'); if (b) editAccounts(b); });
   $('#revertBtn').onclick = () => CFG && fillForm(CFG);
   $('#tzSel').onchange = e => {
     const z = TZ.find(z => z[0] === e.target.value), p = $('#tzPosix');

@@ -1,4 +1,4 @@
-"""HTTP regression checks for the Phase 1 mock contract (stdlib only)."""
+"""HTTP regression checks for the multi-account WebUI contract (stdlib only)."""
 import copy
 import http.client
 import importlib.util
@@ -54,6 +54,12 @@ class AccountsAPI(unittest.TestCase):
             for a in status["accounts"]:
                 self.assertTrue({"id", "provider", "label", "enabled", "mode", "ok", "updated", "error",
                                  "plan", "five_hour", "seven_day", "extra", "auth", "interval_min"} <= a.keys())
+                code, history = self.request("GET", "/api/history?account=" + a["id"], session=False)
+                self.assertEqual(code, 200)
+                self.assertEqual(history["interval"], 900)
+                self.assertLessEqual(len(history["points"]), 96)
+                self.assertTrue(all(b[0] - a[0] == history["interval"]
+                                    for a, b in zip(history["points"], history["points"][1:])))
 
     def test_mask_and_legacy_merge_follow_reordered_first_account(self):
         self.configure([dict(id="a", provider="claude", token="secret-a"), dict(id="b", provider="claude", token="secret-b")])
@@ -134,6 +140,53 @@ class AccountsAPI(unittest.TestCase):
         self.assertEqual([a["id"] for a in status["accounts"]], ["claude", "codex"])
         self.assertEqual(self.m.PUSHED, {})
         self.assertIsNone(self.m.PENDING)
+
+    def test_webui_save_add_reorder_delete_and_display(self):
+        self.configure([dict(provider="claude", label="Work", token="secret", mode="direct", interval_min=1440),
+                        dict(provider="codex", label="Home", mode="device")])
+        _, config = self.request("GET", "/api/config")
+        work, home = config["accounts"]
+        self.assertEqual(work["token"], "********")
+        entries = [home, dict(work, label="Renamed", enabled=False), dict(provider="claude", label="Extra")]
+        code, _ = self.request("POST", "/api/config", {"accounts": entries, "display": {"acc_slide": False, "acc_slide_sec": 60}})
+        self.assertEqual(code, 200)
+        _, saved = self.request("GET", "/api/config")
+        self.assertEqual([a["label"] for a in saved["accounts"]], ["Home", "Renamed", "Extra"])
+        self.assertEqual(self.m.account(work["id"])["token"], "secret")
+        self.assertFalse(saved["accounts"][1]["enabled"])
+        self.assertEqual(saved["accounts"][1]["interval_min"], 1440)
+        self.assertFalse(saved["display"]["acc_slide"])
+        self.assertEqual(saved["display"]["acc_slide_sec"], 60)
+        self.configure(saved["accounts"][:1])
+        self.assertEqual(self.request("GET", "/api/history?account=" + work["id"])[0], 404)
+
+    def test_account_login_methods_conflict_cancel_restore_and_errors(self):
+        self.configure([dict(id="work", provider="claude"), dict(id="other", provider="claude"), dict(id="home", provider="codex")])
+        self.assertEqual(self.request("POST", "/api/auth/token?account=work", {"token": "sk-ant-oat01-test"})[0], 200)
+        before = copy.deepcopy(self.m.AUTH["work"])
+        self.assertEqual(self.request("POST", "/api/auth/start?account=work")[0], 200)
+        for action in ("start", "token"):
+            code, response = self.request("POST", "/api/auth/" + action + "?account=other", {"token": "sk-ant-oat01-test"})
+            self.assertEqual(code, 409)
+            self.assertEqual(response["error"], "another login is in progress")
+        self.assertEqual(self.request("POST", "/api/auth/cancel")[0], 200)
+        self.assertEqual(self.m.AUTH["work"], before)
+        self.assertEqual(self.request("POST", "/api/auth/start?account=other")[0], 200)
+        self.assertEqual(self.request("POST", "/api/auth/finish?account=other", {"code": "ok#mock-state"})[0], 200)
+        self.m.AUTH_TIMERS["other"]["start"] -= 3
+        _, auth = self.request("GET", "/api/auth/status")
+        self.assertEqual(auth["accounts"]["other"]["state"], "ok")
+        self.assertEqual(auth["accounts"]["work"]["state"], "ok")
+        self.assertIsNone(auth["login"]["account"])
+        self.assertEqual(self.request("POST", "/api/auth/start?account=home")[0], 200)
+        self.m.AUTH_TIMERS["home"]["start"] -= 2
+        _, auth = self.request("GET", "/api/auth/status")
+        self.assertEqual(auth["login"]["account"], "home")
+        self.assertTrue(auth["login"]["user_code"])
+        self.assertEqual(self.request("POST", "/api/auth/finish?account=home", {"code": "no"})[0], 400)
+        self.assertEqual(self.request("POST", "/api/auth/token?account=home", {"token": "no"})[0], 400)
+        self.assertEqual(self.request("POST", "/api/auth/logout?account=home")[0], 200)
+        self.assertIsNone(self.request("GET", "/api/auth/status")[1]["login"]["account"])
 
     def test_auth_requires_session(self):
         self.assertEqual(self.request("GET", "/api/auth/status", session=False)[0], 401)

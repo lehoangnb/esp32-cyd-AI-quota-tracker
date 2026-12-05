@@ -50,6 +50,7 @@ CONFIG = {
 DEFAULT_CONFIG = copy.deepcopy(CONFIG)
 SECRETS = [("wifi", "pass"), ("api_key",)]
 PENDING = None
+PENDING_GRANT = None
 
 
 def account(name):
@@ -70,9 +71,10 @@ AUTH_TIMERS = {}
 
 
 def clear_auth(name):
-    global PENDING
+    global PENDING, PENDING_GRANT
     if PENDING == name:
         PENDING = None
+        PENDING_GRANT = None
     AUTH[name] = {"method": "none", "state": "none", "expires": 0, "error": "",
                   "authorize_url": "", "user_code": "", "verification_uri": "", "code_expires": 0}
     AUTH_TIMERS.pop(name, None)
@@ -84,8 +86,13 @@ for _provider in ("claude", "codex"):
 
 def auth_status():
     """Advance simulated network jobs; never return internal timers or secrets."""
-    global PENDING
+    global PENDING, PENDING_GRANT
     with AUTH_LOCK:
+        if PENDING and AUTH[PENDING]["code_expires"] and AUTH[PENDING]["code_expires"] <= int(time.time()):
+            name = PENDING
+            clear_auth(name)
+            AUTH[name].update(state="error", error="login expired")
+            PENDING_GRANT = None
         for name, job in list(AUTH_TIMERS.items()):
             elapsed = time.monotonic() - job["start"]
             a = AUTH[name]
@@ -98,6 +105,7 @@ def auth_status():
                 del AUTH_TIMERS[name]
                 if PENDING == name:
                     PENDING = None
+                    PENDING_GRANT = None
         result = {"accounts": {a["id"]: dict((k, v) for k, v in AUTH[a["id"]].items()
                                   if k in ("state", "method", "expires", "error")) | {"mode": a["mode"]}
                                for a in CONFIG["accounts"]}}
@@ -183,6 +191,9 @@ def merge_config(body):
                                                      mode="push", token="", account_id="", interval_min=5)
             merge(a, e)
             a["id"] = name
+            if a.get("mode") not in ("push", "direct", "device"):
+                a["mode"] = old["mode"] if old else "push"
+            a["interval_min"] = max(1, min(1440, int(a["interval_min"])))
             desired.append(a)
     if desired is not None:
         keep = {a["id"] for a in desired}
@@ -200,7 +211,9 @@ def merge_config(body):
         name = first(provider)
         if desired is None and isinstance(patch, dict) and name:
             merge(account(name), patch)
-    return merge(CONFIG, body)
+    reboot = merge(CONFIG, body)
+    CONFIG["display"]["acc_slide_sec"] = max(3, min(60, int(CONFIG["display"]["acc_slide_sec"])))
+    return reboot
 
 
 def weather(now):
@@ -261,11 +274,11 @@ def history(name, now):
         active = 0.35 + 0.65 * max(0.0, math.sin((h + 7 - 8) / 24 * 2 * math.pi))
         if name == "claude":
             p5 = min(100, cyc * 95 * active + 5 * math.sin(i / 7))
-            p7 = 22 + i / 287 * 12
+            p7 = 22 + i / 95 * 12
         else:
             p5 = min(100, cyc * 45 * active)
-            p7 = 80 + (i - 60) / 227 * 11
-        if 150 <= i < 158:
+            p7 = 80 + (i - 60) / 35 * 11
+        if 50 <= i < 53:
             pts.append([t, -1, -1])  # gap (bridge offline)
             continue
         pts.append([t, round(max(0, p5)), round(p7)])
@@ -394,7 +407,7 @@ class H(SimpleHTTPRequestHandler):
         return super().do_GET()
 
     def do_POST(self):
-        global PENDING
+        global PENDING, PENDING_GRANT
         u = urlparse(self.path)
         if u.path in ("/api/login", "/api/logout", "/api/password", "/api/ota", "/api/push"):
             if u.path != "/api/push":
@@ -419,7 +432,11 @@ class H(SimpleHTTPRequestHandler):
             with AUTH_LOCK:
                 if action == "cancel":
                     if PENDING:
-                        clear_auth(PENDING)
+                        owner, saved = PENDING, PENDING_GRANT
+                        clear_auth(owner)
+                        if saved:
+                            AUTH[owner] = saved
+                        PENDING_GRANT = None
                     return self.send_json({"ok": True})
                 query = parse_qs(u.query, keep_blank_values=True)
                 name = first(parts[2]) if len(parts) == 4 and parts[2] in ("claude", "codex") else query.get("account", [None])[0]
@@ -430,12 +447,17 @@ class H(SimpleHTTPRequestHandler):
                 if action in ("start", "token") and PENDING is not None and (action == "start" or PENDING != name):
                     return self.send_json({"ok": False, "error": "another login is in progress"}, 409)
                 a = AUTH[name]
+                if action in ("finish", "token") and provider != "claude":
+                    return self.send_json({"ok": False, "error": "Claude only"}, 400)
                 if action == "logout":
                     clear_auth(name)
+                    PUSHED.pop(name, None)
                 elif action == "start":
                     c["mode"] = "device"
+                    PENDING_GRANT = copy.deepcopy(AUTH[name])
                     clear_auth(name)
                     a = AUTH[name]
+                    a["code_expires"] = int(time.time()) + 600
                     a.update(state="pending", method="device_code" if provider == "codex" else "oauth")
                     PENDING = name
                     if provider == "codex":

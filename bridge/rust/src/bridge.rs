@@ -3,12 +3,12 @@
 
 use crate::normalize::{clip, normalize_claude, normalize_codex, to_epoch, ErrorPush, Push, MAX_ERROR};
 use crate::platform::{env_path, home_dir, Platform, P};
-use crate::settings::{Settings, VERSION};
+use crate::settings::{Account, Settings, VERSION};
 use crate::{debug, info, warn};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const CLAUDE_USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
 pub const CLAUDE_PROFILE_URL: &str = "https://api.anthropic.com/api/oauth/profile";
@@ -329,10 +329,10 @@ impl Device {
     }
 }
 
-/// Result of one provider in one cycle.
+/// Result of one account in one cycle.
 #[derive(Clone, Debug)]
 pub struct Outcome {
-    pub provider: Provider,
+    pub account: String,
     pub result: Result<Push, String>,
     /// None in dry-run; Some(Ok(url)) / Some(Err(reason)) otherwise.
     pub push: Option<Result<String, String>>,
@@ -340,88 +340,168 @@ pub struct Outcome {
 
 #[derive(Default)]
 pub struct Bridge {
-    fetcher: Fetcher,
+    fetchers: HashMap<String, Fetcher>,
     pub device: Device,
-    pub failures: HashMap<Provider, u32>,
+    pub failures: HashMap<String, u32>,
+    due: HashMap<String, Instant>,
+    sources: HashMap<String, Account>,
 }
 
 impl Bridge {
-    pub fn providers(s: &Settings) -> Vec<Provider> {
-        match s.only.as_deref() {
-            Some("claude") => vec![Provider::Claude],
-            Some("codex") => vec![Provider::Codex],
-            _ => vec![Provider::Claude, Provider::Codex],
-        }
+    pub fn refresh(&mut self) {
+        self.due.clear();
     }
 
-    /// Fetch + push every provider. `print` receives dry-run JSON lines.
+    pub fn accounts(s: &Settings) -> Vec<Account> {
+        let list = if s.accounts.is_empty() {
+            vec![
+                Account { provider: Provider::Claude, id: "claude".into(), path: s.claude_creds.clone() },
+                Account { provider: Provider::Codex, id: "codex".into(), path: s.codex_auth.clone() },
+            ]
+        } else { s.accounts.clone() };
+        list.into_iter().filter(|a| s.only.as_deref().is_none_or(|p| p == a.provider.name())).collect()
+    }
+
+    fn payload(id: &str, p: Provider, result: &Result<Push,String>) -> String {
+        let mut body = match result {
+            Ok(push) => serde_json::to_value(push),
+            Err(e) => serde_json::to_value(ErrorPush { provider: p.name().into(), error:e.clone() }),
+        }.expect("serializable push");
+        body["account"] = Value::String(id.into());
+        body.to_string()
+    }
+
+    /// Fetch + push every due account. `print` receives dry-run JSON lines.
     pub fn run_cycle(&mut self, s: &Settings, dry_run: bool, print: &mut dyn FnMut(&str)) -> (bool, Vec<Outcome>) {
+        if s.config_error.is_some() { return (false,Vec::new()); }
+        let accounts = Self::accounts(s);
+        self.failures.retain(|id,_| accounts.iter().any(|a| &a.id == id));
+        self.due.retain(|id,_| accounts.iter().any(|a| &a.id == id));
+        self.fetchers.retain(|id,_| accounts.iter().any(|a| &a.id == id));
+        self.sources.retain(|id,_| accounts.iter().any(|a| &a.id == id));
         let mut all_ok = true;
         let mut outs = Vec::new();
-        for p in Self::providers(s) {
-            let result = self.fetcher.fetch(p, s).map_err(|e| clip(&e, MAX_ERROR));
-            let body = match &result {
+        for a in accounts {
+            if self.sources.get(&a.id) != Some(&a) {
+                self.due.remove(&a.id);
+                self.failures.remove(&a.id);
+                self.fetchers.remove(&a.id);
+                self.sources.insert(a.id.clone(),a.clone());
+            }
+            if self.due.get(&a.id).is_some_and(|due| *due > Instant::now()) { continue; }
+            let p = a.provider;
+            let mut account_settings = s.clone();
+            match p {
+                Provider::Claude => account_settings.claude_creds = a.path.clone(),
+                Provider::Codex => account_settings.codex_auth = a.path.clone(),
+            }
+            let result = self.fetchers.entry(a.id.clone()).or_default().fetch(p, &account_settings)
+                .and_then(|push| if push.error.is_empty() { Ok(push) } else { Err(push.error) })
+                .map_err(|e| clip(&e, MAX_ERROR));
+            match &result {
                 Ok(push) => {
-                    self.failures.insert(p, 0);
-                    info!(
-                        "{}: plan={} 5h={:.1}% 7d={:.1}%",
-                        p.name(),
-                        if push.plan.is_empty() { "?" } else { &push.plan },
-                        push.five_hour.pct,
-                        push.seven_day.pct
-                    );
-                    serde_json::to_string(push)
+                    self.failures.insert(a.id.clone(), 0);
+                    info!("{}: plan={} 5h={:.1}% 7d={:.1}%", a.id, push.plan, push.five_hour.pct, push.seven_day.pct);
                 }
                 Err(e) => {
-                    *self.failures.entry(p).or_insert(0) += 1;
+                    *self.failures.entry(a.id.clone()).or_insert(0) += 1;
                     all_ok = false;
-                    warn!("{}: {}", p.name(), e);
-                    serde_json::to_string(&ErrorPush { provider: p.name().into(), error: e.clone() })
+                    warn!("{}: {}",a.id,e);
                 }
             }
-            .unwrap_or_default();
-            if let Ok(push) = &result
-                && !push.error.is_empty() {
-                    warn!("{}: {}", p.name(), push.error);
-                }
+            let body = Self::payload(&a.id,p,&result);
             let push = if dry_run {
                 print(&body);
                 None
             } else {
                 let r = self.device.push(s, &body);
                 match &r {
-                    Ok(u) => info!("{}: pushed to {}", p.name(), u),
+                    Ok(u) => info!("{}: pushed to {}", a.id, u),
                     Err(e) => {
-                        warn!("{}: push failed: {}", p.name(), e);
+                        warn!("{}: push failed: {}", a.id, e);
                         all_ok = false;
                     }
                 }
                 Some(r)
             };
-            outs.push(Outcome { provider: p, result, push });
+            let failures = self.failures[&a.id];
+            let base = if failures == 0 { s.interval } else { s.interval.saturating_mul(1u64 << failures.min(4)).min(900) };
+            self.due.insert(a.id.clone(),Instant::now() + Duration::from_secs(base));
+            outs.push(Outcome { account: a.id, result, push });
         }
         (all_ok, outs)
     }
 
     /// Next delay in seconds: interval, doubled per consecutive fetch failure (cap 15 min), + jitter.
     pub fn next_delay(&self, interval: u64) -> Duration {
-        let worst = self.failures.values().copied().max().unwrap_or(0);
-        let base = if worst == 0 { interval } else { (interval * (1u64 << worst.min(4))).min(900) };
+        let base = self.due.values().map(|due| due.saturating_duration_since(Instant::now())).min().unwrap_or(Duration::from_secs(interval));
         let jitter_ms = (std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.subsec_nanos())
             .unwrap_or(0)
             % 5000) as u64;
-        if worst > 0 {
-            info!("next cycle in {}s (backoff)", base);
-        }
-        Duration::from_secs(base) + Duration::from_millis(jitter_ms)
+        base + Duration::from_millis(jitter_ms)
+
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn settings() -> Settings {
+        Settings { devices: vec![], api_key: None, interval: 120, only: None, warn_pct: 75.0,
+            crit_pct: 90.0, claude_creds: Some("old-claude.json".into()), codex_auth: Some("old-codex.json".into()),
+            accounts: vec![], config_error: None }
+    }
+
+    #[test]
+    fn legacy_and_explicit_accounts() {
+        let mut s = settings();
+        let legacy = Bridge::accounts(&s);
+        assert_eq!(legacy.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["claude","codex"]);
+        assert_eq!(legacy[0].path, s.claude_creds);
+        assert_eq!(legacy[1].path, s.codex_auth);
+        s.accounts = vec![crate::settings::parse_account("claude|work|work.json").unwrap(), crate::settings::parse_account("codex|home|home.json").unwrap()];
+        s.only = Some("claude".into());
+        assert_eq!(Bridge::accounts(&s).iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["work"]);
+    }
+
+    #[test]
+    fn push_payload_targets_account_on_success_and_error() {
+        let good = Ok(normalize_claude(&serde_json::json!({"five_hour":{"utilization":12}}),"pro"));
+        for result in [good,Err("no creds".into())] {
+            let v: Value = serde_json::from_str(&Bridge::payload("work",Provider::Claude,&result)).unwrap();
+            assert_eq!(v["account"],"work");
+            assert_eq!(v["provider"],"claude");
+        }
+    }
+
+    #[test]
+    fn failures_and_backoff_are_independent() {
+        let mut s = settings();
+        s.accounts = vec![crate::settings::parse_account("claude|work|missing-work.json").unwrap(), crate::settings::parse_account("claude|home|missing-home.json").unwrap()];
+        let mut bridge = Bridge::default();
+        let (ok,outs) = bridge.run_cycle(&s,true,&mut |_| {});
+        assert!(!ok);
+        assert_eq!(outs.len(),2);
+        assert_eq!(bridge.failures["work"],1);
+        assert_eq!(bridge.failures["home"],1);
+        bridge.due.insert("home".into(),Instant::now());
+        let (_,outs) = bridge.run_cycle(&s,true,&mut |_| {});
+        assert_eq!(outs.len(),1);
+        assert_eq!(outs[0].account,"home");
+        assert_eq!(bridge.failures["work"],1);
+        assert_eq!(bridge.failures["home"],2);
+        s.accounts.remove(1);
+        bridge.run_cycle(&s,true,&mut |_| {});
+        assert!(!bridge.failures.contains_key("home"));
+        bridge.refresh();
+        assert_eq!(bridge.run_cycle(&s,true,&mut |_| {}).1.len(),1);
+        s.accounts[0].path = Some("changed-missing.json".into());
+        assert_eq!(bridge.run_cycle(&s,true,&mut |_| {}).1.len(),1);
+        assert_eq!(bridge.failures["work"],1);
+    }
 
     #[test]
     fn error_messages() {

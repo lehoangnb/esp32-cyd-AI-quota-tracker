@@ -238,6 +238,56 @@ khi đã bật mua thêm.
 | `tray.rs` | `TrayApp` dùng chung (menu, icon, luồng worker) + vòng lặp sự kiện riêng mỗi OS |
 | `platform/{windows,macos,linux,unix}.rs` | Trait `Platform`: thư mục config/log, mở URL/file, autostart, service, Keychain, WSL |
 
+## Multiple accounts
+
+Create the accounts in the device WebUI first (up to six). Copy each stable **account ID** from
+the Bridge tab. Add one literal, single-quoted line per credential file to `config.toml`:
+
+```toml
+account = 'claude|work|C:\Users\me\.claude-work\.credentials.json'
+account = 'claude|personal|C:\Users\me\.claude-personal\.credentials.json'
+account = 'codex|home|C:\Users\me\.codex-home\auth.json'
+```
+
+IDs must match `[a-z0-9_-]{1,12}` and be unique. The provider must match the device account.
+These repeated lines are the bridge's simple config format; generic TOML parsers may reject
+repeated keys. An explicit list **replaces** the two default accounts. With no `account` lines,
+the existing `claude_creds` / `codex_auth` discovery and IDs `claude` / `codex` stay unchanged.
+`--only claude` / `--only codex` filter either list. Repeatable CLI flags replace the config list:
+
+```powershell
+aiq-bridge --account 'claude|work|C:\Users\me\.claude-work\.credentials.json' --account 'codex|home|C:\Users\me\.codex-home\auth.json'
+```
+
+Run each CLI with its own configuration directory, in separate terminals. PowerShell examples:
+
+```powershell
+$env:CLAUDE_CONFIG_DIR = "$env:USERPROFILE\.claude-work"
+claude auth login
+claude
+# In another terminal, use .claude-personal instead for the other Claude login.
+
+$env:CODEX_HOME = "$env:USERPROFILE\.codex-home"
+codex login
+codex
+# In another terminal, use .codex-work for another Codex login.
+```
+
+On macOS/Linux, set the variable for **every** invocation, e.g.
+`CLAUDE_CONFIG_DIR="$HOME/.claude-work" claude` or `CODEX_HOME="$HOME/.codex-home" codex`;
+use the same directory when logging in. Point each bridge line at that directory's
+`.credentials.json` (Claude) or `auth.json` (Codex). Use absolute paths: `~` and environment
+variables in bridge config paths are not expanded. Some Claude installations use the macOS
+Keychain rather than a JSON file; explicit accounts require an actual credential file, while the
+legacy default still supports Keychain discovery. The bridge reads existing files; it does not
+create separate CLI sessions or refresh tokens. Keep each CLI active so it can refresh its own login.
+
+The tray menu lists every account's 5h/7d usage; its color follows the highest known usage.
+For long lists, the Windows tooltip shows all IDs and the maximum usage to fit the native
+127-character limit; open the menu for full account values. Fetch failures back off independently
+per account ID, so one failing login does not slow healthy accounts. Fix malformed/duplicate
+account configuration before polling resumes; the bridge logs the error rather than pushing defaults.
+
 ## English quick reference
 - **Windows:** run `aiq-bridge.exe` (tray). Toggle *Run at login* in the menu, or use
   `install_task_windows.ps1`. Config/log: `%APPDATA%\aiq-bridge\`.
