@@ -10,7 +10,7 @@ lv_coord_t s_pop[WX_HOURLY_N];
 
 enum { D_FEELS, D_HUM, D_WIND, D_UV, D_PRESS, D_SUN, D_N };
 
-struct {
+struct WeatherWidgets {
   lv_obj_t* icon;
   lv_obj_t* temp;
   lv_obj_t* deg;
@@ -30,7 +30,8 @@ struct {
   lv_obj_t* fc_icon[WX_DAILY_N];
   lv_obj_t* fc_temp[WX_DAILY_N];
   lv_obj_t* fc_pop[WX_DAILY_N];
-} W;
+};
+WeatherWidgets& W = ui_widgets<WeatherWidgets>();
 
 const char* compass(uint16_t deg) {
   static const char* const C[8] = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
@@ -59,6 +60,7 @@ void legend(lv_obj_t* parent, lv_coord_t x, lv_coord_t y, lv_color_t c, const ch
 }  // namespace
 
 void page_weather_build(lv_obj_t* scr) {
+  new (&W) WeatherWidgets{};
   // ---- current ----
   lv_obj_t* ca = ui_card(scr, 8, 38, 196, 124);
   W.icon = wx_icon_create(ca, 66);

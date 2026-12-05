@@ -34,7 +34,7 @@ static int8_t pct_to_i8(float p) {
   return (int8_t)lroundf(p);
 }
 
-// Appends a sample. Samples that fall into the same 5-min slot (t / HIST_INTERVAL_S) as the newest
+// Appends a sample. Samples that fall into the same 15-min slot (t / HIST_INTERVAL_S) as the newest
 // point overwrite it instead of adding a new point. Samples older than the newest point are ignored
 // (clock went backwards / not yet synced).
 void HistoryRing::push(uint32_t t, float p5, float p7) {

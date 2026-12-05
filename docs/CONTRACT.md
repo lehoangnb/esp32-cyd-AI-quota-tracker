@@ -123,9 +123,9 @@ difference to the coordinator; the normalized push schema below stays the same.
 
 Firmware version: **1.2.0**. `MAX_ACCOUNTS = 6` total across providers, including disabled accounts.
 `AppConfig.accounts[]` and `AppState.acc[]` use the same compact slot indices; stable account `id`
-is the external API/NVS handle. Each slot has quota, a 288-point/24-hour history ring, auth-lite
+is the external API/NVS handle. Each slot has quota, a 96-point/24-hour history ring (15-min samples), auth-lite
 (state, method, expiry, 48-byte error) and revision counter. History samples are six packed bytes
-(epoch + two signed percentages), retaining all 288 points without alignment padding. `account_find(id)` / `account_first(provider)`
+(epoch + two signed percentages), retaining all 96 points without alignment padding. `account_find(id)` / `account_first(provider)`
 return a slot or -1; callers hold `state_lock()`.
 
 One device-wide `PendingLogin` holds the slot, code expiry, authorization URL, user code and verification
@@ -180,7 +180,7 @@ reported as `ok`. Extras: at most four `{label,pct,reset,text?}` entries. Weathe
 (up to 24): `{t,temp,pop,code}`; daily entries (up to 5): `{t,code,tmax,tmin,pop,sunrise,sunset}`.
 
 - `GET /api/history?account=<id>` → `{interval:300,points:[[epoch,pct5h,pct7d],...]}`,
-  oldest first, up to 288. Legacy `?provider=claude|codex` selects the first provider account
+  oldest first, up to 96 (interval 900 s). Legacy `?provider=claude|codex` selects the first provider account
   (default Claude when neither selector is supplied). Unknown/missing account → 404 `"unknown account"`.
 - `GET /api/config` → §8, secrets masked.
 - `POST /api/config` → validated merge, save, `{ok:true,reboot:bool}`; WiFi changes need reboot.

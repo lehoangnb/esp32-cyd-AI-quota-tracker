@@ -13,7 +13,7 @@
 namespace {
 enum { R_WIFI, R_IP, R_SIGNAL, R_UPTIME, R_HEAP, R_UIMEM, R_CLOCK, R_FW, R_N };
 
-struct {
+struct SystemWidgets {
   bool      ap;              // which variant was built
   lv_obj_t* row[R_N];
   lv_obj_t* qr;
@@ -24,7 +24,8 @@ struct {
   char      qr_text[80];
   lv_obj_t* pw_lbl;
   uint32_t  pw_armed;       // millis() of the first tap, 0 = idle
-} W;
+};
+SystemWidgets& W = ui_widgets<SystemWidgets>();
 
 void set_qr(const char* txt) {
   if (!W.qr || strcmp(W.qr_text, txt) == 0) return;
@@ -168,7 +169,7 @@ void build_normal(lv_obj_t* scr) {
 }  // namespace
 
 void page_system_build(lv_obj_t* scr) {
-  memset(&W, 0, sizeof(W));
+  new (&W) SystemWidgets{};
   W.ap = g_ui.sys.ap_mode;
   if (W.ap) build_setup(scr);
   else build_normal(scr);

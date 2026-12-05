@@ -251,9 +251,9 @@ def quota(name, now):
 def history(name, now):
     name = account(name)["provider"]
     pts = []
-    end = int(now // 300) * 300
-    for i in range(288):
-        t = end - (287 - i) * 300
+    end = int(now // 900) * 900
+    for i in range(96):
+        t = end - (95 - i) * 900
         if name == "codex" and i < 60:
             continue  # simulate device booted / no data for first hours
         h = t / 3600
@@ -269,7 +269,7 @@ def history(name, now):
             pts.append([t, -1, -1])  # gap (bridge offline)
             continue
         pts.append([t, round(max(0, p5)), round(p7)])
-    return {"interval": 300, "points": pts}
+    return {"interval": 900, "points": pts}
 
 
 class H(SimpleHTTPRequestHandler):

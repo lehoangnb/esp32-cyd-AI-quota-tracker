@@ -26,6 +26,8 @@ static lv_disp_drv_t       s_disp_drv;
 static lv_indev_drv_t      s_indev_drv;
 static bool                s_inited = false;
 static uint8_t             s_brightness = 80;
+static uint32_t            s_last_touch_ms = 0;
+static bool                s_have_touch = false;
 
 static const char* NVS_NS  = "aiqtouch";
 static const char* NVS_KEY = "cal";
@@ -43,6 +45,8 @@ static void flush_cb(lv_disp_drv_t* drv, const lv_area_t* a, lv_color_t* px) {
 static void touch_read_cb(lv_indev_drv_t*, lv_indev_data_t* data) {
   int32_t x, y;
   if (lcd.getTouch(&x, &y)) {
+    s_last_touch_ms = millis();
+    s_have_touch = true;
     if (x < 0) x = 0;
     if (y < 0) y = 0;
     if (x >= lcd.width())  x = lcd.width() - 1;
@@ -56,6 +60,10 @@ static void touch_read_cb(lv_indev_drv_t*, lv_indev_data_t* data) {
 }
 
 // ---------------------------------------------------------------------------------------------
+bool display_touch_recent(uint32_t timeout_ms) {
+  return s_have_touch && millis() - s_last_touch_ms < timeout_ms;
+}
+
 static bool load_touch_cal() {
 #if !(defined(TOUCH_CAPACITIVE) && TOUCH_CAPACITIVE)
   Preferences p;

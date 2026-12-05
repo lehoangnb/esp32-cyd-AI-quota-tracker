@@ -1,7 +1,5 @@
 // AI Quota + Weather Dashboard — ESP32-3248S035 (CYD 3.5"). Entry point (W1).
 // Core 1: Arduino loop -> LVGL/UI (W2). Core 0: net_task (WiFi/NTP/HTTPS) + AsyncTCP web server.
-#undef CORE_DEBUG_LEVEL
-#define CORE_DEBUG_LEVEL 3
 #include <Arduino.h>
 #include "app_state.h"
 #include "config.h"
@@ -78,7 +76,9 @@ void setup() {
   ui_init();
   net_start();
   web_init();
-  log_i("boot heap=%u maxblk=%u accounts=%u", ESP.getFreeHeap(), ESP.getMaxAllocHeap(), config_get().account_n);
+  uint8_t accounts;
+  { StateGuard g; accounts = config_get().account_n; }
+  Serial.printf("boot heap=%u maxblk=%u accounts=%u\n", ESP.getFreeHeap(), ESP.getMaxAllocHeap(), accounts);
 }
 
 void loop() {

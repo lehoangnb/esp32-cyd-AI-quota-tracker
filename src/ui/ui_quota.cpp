@@ -6,13 +6,15 @@
 #include <ctype.h>
 
 namespace {
-// Chart data lives in static RAM (not the LVGL pool); one set per provider so the outgoing page
-// keeps valid data during the slide animation.
-lv_coord_t s_y5[PROV_COUNT][CHART_PTS];
-lv_coord_t s_y7[PROV_COUNT][CHART_PTS];
+// Exactly two sets: incoming and outgoing screens, independent of provider/account count.
+// Navigation is locked until the outgoing screen is deleted, so toggling is safe.
+lv_coord_t s_y5[2][CHART_PTS];
+lv_coord_t s_y7[2][CHART_PTS];
+uint8_t s_buffer = 0;
 
-struct {
-  Provider  p;
+struct QuotaWidgets {
+  uint8_t slot;
+  uint8_t buffer;
   lv_obj_t* arc[2];
   lv_obj_t* val[2];
   lv_obj_t* reset[2];
@@ -27,7 +29,8 @@ struct {
   lv_obj_t* chart_empty;
   lv_obj_t* status;
   UiAuthPanel auth;
-} W;
+};
+QuotaWidgets& W = ui_widgets<QuotaWidgets>();
 
 lv_color_t accent(Provider p) { return p == PROV_CLAUDE ? C_CLAUDE : C_CODEX; }
 lv_color_t accent7(Provider p) { return lv_color_mix(lv_color_white(), accent(p), 115); }
@@ -46,8 +49,11 @@ void legend(lv_obj_t* parent, lv_coord_t x, lv_coord_t y, lv_color_t c, const ch
 }
 }  // namespace
 
-void page_quota_build(lv_obj_t* scr, Provider p) {
-  W.p = p;
+void page_quota_build(lv_obj_t* scr, uint8_t slot) {
+  new (&W) QuotaWidgets{};
+  W.slot = slot;
+  W.buffer = s_buffer ^= 1;
+  const Provider p = g_ui.acc[slot].provider;
   const lv_color_t ac = accent(p);
 
   // ---- gauges card ----
@@ -123,9 +129,9 @@ void page_quota_build(lv_obj_t* scr, Provider p) {
   ui_chart_enable_area(W.chart);
   W.s7 = lv_chart_add_series(W.chart, accent7(p), LV_CHART_AXIS_PRIMARY_Y);
   W.s5 = lv_chart_add_series(W.chart, ac, LV_CHART_AXIS_PRIMARY_Y);
-  for (int i = 0; i < CHART_PTS; i++) s_y5[p][i] = s_y7[p][i] = LV_CHART_POINT_NONE;
-  lv_chart_set_ext_y_array(W.chart, W.s7, s_y7[p]);
-  lv_chart_set_ext_y_array(W.chart, W.s5, s_y5[p]);
+  for (int i = 0; i < CHART_PTS; i++) s_y5[W.buffer][i] = s_y7[W.buffer][i] = LV_CHART_POINT_NONE;
+  lv_chart_set_ext_y_array(W.chart, W.s7, s_y7[W.buffer]);
+  lv_chart_set_ext_y_array(W.chart, W.s5, s_y5[W.buffer]);
 
   W.chart_empty = ui_label(cc, FONT_12, C_MUTED, "History builds up as data arrives (5-min samples)");
   lv_obj_align(W.chart_empty, LV_ALIGN_TOP_MID, 20, 60);
@@ -140,15 +146,16 @@ void page_quota_build(lv_obj_t* scr, Provider p) {
 }
 
 void page_quota_update(uint32_t dirty) {
-  const Provider p = W.p;
-  const QuotaData& q = g_ui.quota[p];
-  const bool en = g_ui.cfg.enabled[p];
+  const AccountView& a = g_ui.acc[W.slot];
+  const Provider p = a.provider;
+  const QuotaData& q = a.quota;
+  const bool en = a.enabled;
   const lv_color_t ac = accent(p);
   char b[64];
   const QuotaWindow* w[2] = {&q.five_hour, &q.seven_day};
-  ui_auth_update(W.auth,p);
+  ui_auth_update(W.auth,W.slot,dirty);
 
-  if (dirty & (DIRTY_Q(p) | DIRTY_CFG)) {
+  if (dirty & (DIRTY_ACC | DIRTY_ACCLIST | DIRTY_CFG)) {
     for (int i = 0; i < 2; i++) {
       float pct = en ? w[i]->pct : -1;
       ui_arc_set(W.arc[i], pct, ui_level_color(pct, ac), true);
@@ -194,11 +201,11 @@ void page_quota_update(uint32_t dirty) {
     ui_set_text(W.ex_none, en ? "No extra limits" : "Disabled in settings");
   }
 
-  if (dirty & (DIRTY_Q(p) | DIRTY_HIST | DIRTY_CFG)) {
-    const UiHist& h = g_ui.hist[p];
+  if (dirty & (DIRTY_ACC | DIRTY_ACCLIST | DIRTY_HIST | DIRTY_CFG)) {
+    const UiHist& h = a.hist;
     for (int i = 0; i < CHART_PTS; i++) {
-      s_y5[p][i] = h.p5[i] < 0 ? LV_CHART_POINT_NONE : h.p5[i];
-      s_y7[p][i] = h.p7[i] < 0 ? LV_CHART_POINT_NONE : h.p7[i];
+      s_y5[W.buffer][i] = h.p5[i] < 0 ? LV_CHART_POINT_NONE : h.p5[i];
+      s_y7[W.buffer][i] = h.p7[i] < 0 ? LV_CHART_POINT_NONE : h.p7[i];
     }
     lv_chart_refresh(W.chart);   // also re-draws warn/crit guides after a config change
     if (h.n_valid >= 2) lv_obj_add_flag(W.chart_empty, LV_OBJ_FLAG_HIDDEN);
@@ -218,7 +225,7 @@ void page_quota_update(uint32_t dirty) {
   }
   bool err = false;
   if (!en) snprintf(b, sizeof(b), "Disabled");
-  else if (!q.updated && !q.error[0]) snprintf(b, sizeof(b), g_ui.cfg.direct[p] ? "Waiting for first fetch" : "Waiting for bridge push");
+  else if (!q.updated && !q.error[0]) snprintf(b, sizeof(b), a.mode != MODE_PUSH ? "Waiting for first fetch" : "Waiting for bridge push");
   else if (!q.ok && q.error[0]) { snprintf(b, sizeof(b), LV_SYMBOL_WARNING " %s", q.error); err = true; }
   else {
     char ago[24];

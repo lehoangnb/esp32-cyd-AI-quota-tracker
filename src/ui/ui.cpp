@@ -17,9 +17,13 @@
 #include <string.h>
 
 UiSnapshot g_ui;
+alignas(8) uint8_t g_ui_widgets[UI_WIDGET_BYTES];
 
 namespace {
-PageId   s_page = PAGE_OVERVIEW;
+UiPage   s_pages[UI_MAX_PAGES];
+uint8_t  s_page = 0, s_page_n = 0;
+char     s_account_id[ACC_ID_LEN] = "";
+bool     s_pages_pending = false;
 bool     s_have_page = false;
 uint32_t s_nav_lock_until = 0;
 uint32_t s_last_nav_ms = 0;
@@ -29,7 +33,7 @@ uint32_t s_last_hist_ms = 0;
 bool     s_ap_shown = false;
 bool     s_req_calibrate = false;
 
-uint32_t r_wx = ~0u, r_q[PROV_COUNT] = {~0u, ~0u}, r_sys = ~0u, r_cfg = ~0u;
+uint32_t r_wx = ~0u, r_acc[MAX_ACCOUNTS], r_accounts = ~0u, r_sys = ~0u, r_cfg = ~0u;
 
 lv_obj_t* s_bar;
 lv_obj_t* s_time;
@@ -39,27 +43,20 @@ lv_obj_t* s_city;
 lv_obj_t* s_wifi;
 lv_obj_t* s_alert;
 lv_obj_t* s_dots_box;
-lv_obj_t* s_dots[PAGE_COUNT];
+lv_obj_t* s_dots[UI_MAX_DOTS];
+lv_obj_t* s_page_number;
 
-const char* const PAGE_TITLE[PAGE_COUNT] = {"Overview", "Claude Code", "Codex", "Weather", "System"};
-
-lv_color_t page_color(PageId p) {
-  switch (p) {
-    case PAGE_CLAUDE:  return C_CLAUDE;
-    case PAGE_CODEX:   return C_CODEX;
-    case PAGE_WEATHER: return C_WEATHER;
-    default:           return C_DIM;
-  }
+lv_color_t page_color(const UiPage& p) {
+  if (p.kind == PAGE_ACCOUNT)
+    return g_ui.acc[p.slot].provider == PROV_CLAUDE ? C_CLAUDE : C_CODEX;
+  return p.kind == PAGE_WEATHER ? C_WEATHER : C_DIM;
 }
 
 // ---------------------------------------------------------------------------------------------
 // State snapshot
-void resample_hist(Provider p) {
-  int slot=account_first(p);
-  UiHist& empty=g_ui.hist[p];
-  if(slot<0) { memset(empty.p5,-1,sizeof(empty.p5)); memset(empty.p7,-1,sizeof(empty.p7)); empty.n_valid=0; return; }
+void resample_hist(uint8_t slot) {
   const HistoryRing& r = g_state.acc[slot].history;
-  UiHist& h = g_ui.hist[p];
+  UiHist& h = g_ui.acc[slot].hist;
   memset(h.p5, -1, sizeof(h.p5));
   memset(h.p7, -1, sizeof(h.p7));
   h.n_valid = 0;
@@ -97,124 +94,158 @@ void copy_cfg() {
   u.night_start = c.display.night_start;
   u.night_end = c.display.night_end;
   u.flip = c.display.flip;
-  for(int p=0;p<PROV_COUNT;++p) {
-    int slot=account_first((Provider)p);
-    u.enabled[p]=slot>=0 && c.accounts[slot].enabled;
-    u.mode[p]=slot>=0?c.accounts[slot].mode:MODE_PUSH;
-    u.direct[p]=u.mode[p]!=MODE_PUSH;
-  }
+  u.acc_slide = c.display.acc_slide;
+  u.acc_slide_sec = c.display.acc_slide_sec;
   strlcpy(u.city, c.city.c_str(), sizeof(u.city));
   strlcpy(u.device_name, c.device_name.c_str(), sizeof(u.device_name));
 }
 
 uint32_t poll_state(bool resample) {
   uint32_t d = 0;
-  state_lock();
-  bool cfg_changed=g_state.rev_config != r_cfg;
+  StateGuard guard;
+  const bool first = r_cfg == ~0u;
+  const bool cfg_changed = g_state.rev_config != r_cfg;
+  const bool list_changed = first || g_state.rev_accounts != r_accounts;
   if (cfg_changed) {
     r_cfg = g_state.rev_config;
     copy_cfg();
     d |= DIRTY_CFG;
+  }
+  if (list_changed || cfg_changed) {
+    r_accounts = g_state.rev_accounts;
+    const AppConfig& c = config_get();
+    g_ui.account_n = c.account_n;
+    for (int slot = 0; slot < MAX_ACCOUNTS; ++slot) {
+      AccountView& a = g_ui.acc[slot];
+      if (slot < c.account_n) {
+        const AccountCfg& ac = c.accounts[slot];
+        strlcpy(a.id, ac.id, sizeof(a.id));
+        strlcpy(a.label, ac.label, sizeof(a.label));
+        a.provider = ac.provider;
+        a.mode = ac.mode;
+        a.enabled = ac.enabled;
+      } else {
+        a = AccountView();
+      }
+    }
+    d |= DIRTY_ACCLIST;
   }
   if (g_state.rev_weather != r_wx) {
     r_wx = g_state.rev_weather;
     g_ui.wx = g_state.weather;
     d |= DIRTY_WX;
   }
-  for (int p = 0; p < PROV_COUNT; p++) {
-    int slot=account_first((Provider)p);
-    uint32_t rev=slot>=0?g_state.acc[slot].rev:0;
-    const bool changed = cfg_changed || rev != r_q[p];
+  bool login_changed = list_changed || g_ui.login.slot != g_state.login.slot;
+  for (int slot = 0; slot < g_ui.account_n; slot++) {
+    const uint32_t rev = g_state.acc[slot].rev;
+    const bool changed = list_changed || rev != r_acc[slot];
     if (changed) {
-      r_q[p] = rev;
-      g_ui.quota[p] = slot>=0?g_state.acc[slot].quota:QuotaData();
-      g_ui.auth[p] = slot>=0?g_state.acc[slot].auth:AuthInfoLite();
-      d |= DIRTY_Q((Provider)p);
+      r_acc[slot] = rev;
+      g_ui.acc[slot].quota = g_state.acc[slot].quota;
+      g_ui.acc[slot].auth = g_state.acc[slot].auth;
+      login_changed = true; // pending fields bump their owner's account revision
+      d |= DIRTY_ACC;
     }
     if (changed || resample) {
-      resample_hist((Provider)p);
+      resample_hist(slot);
       d |= DIRTY_HIST;
     }
   }
-  g_ui.login.slot=g_state.login.slot;
-  strlcpy(g_ui.login.user_code,g_state.login.user_code,sizeof(g_ui.login.user_code));
-  strlcpy(g_ui.login.verification_uri,g_state.login.verification_uri,sizeof(g_ui.login.verification_uri));
-  if(g_ui.login.slot>=0) {
-    int slot=g_ui.login.slot;
-    Provider p=config_get().accounts[slot].provider;
-    g_ui.login.slot=account_first(p)==slot?(int8_t)p:-1;
+  if (login_changed) {
+    g_ui.login = g_state.login;
+    d |= DIRTY_ACC;
   }
   if (g_state.rev_sys != r_sys) {
     r_sys = g_state.rev_sys;
     g_ui.sys = g_state.sys;
     d |= DIRTY_SYS;
   }
-  state_unlock();
+  g_ui.ota_active = g_state.ota_active;
+  g_ui.ota_pct = g_state.ota_pct;
   return d;
 }
 
 // ---------------------------------------------------------------------------------------------
-// Pages
-bool page_enabled(PageId p, bool for_rotation) {
-  switch (p) {
-    case PAGE_CLAUDE: return g_ui.cfg.enabled[PROV_CLAUDE];
-    case PAGE_CODEX:  return g_ui.cfg.enabled[PROV_CODEX];
-    case PAGE_SYSTEM: return !for_rotation;
-    default:          return true;
-  }
+// Pages: only descriptors are retained; LVGL screens still exist only during navigation.
+uint8_t page_index(PageKind kind) {
+  for (uint8_t i = 0; i < s_page_n; ++i) if (s_pages[i].kind == kind) return i;
+  return 0;
 }
 
-PageId next_page(PageId cur, int dir, bool for_rotation) {
+// Preserve the visible account by stable id, never by its previous slot number.
+bool rebuild_pages() {
+  const UiPage old = s_have_page ? s_pages[s_page] : UiPage{PAGE_OVERVIEW, -1};
+  s_page_n = 0;
+  s_pages[s_page_n++] = {PAGE_OVERVIEW, -1};
+  for (uint8_t slot = 0; slot < g_ui.account_n; ++slot)
+    if (g_ui.acc[slot].enabled) s_pages[s_page_n++] = {PAGE_ACCOUNT, (int8_t)slot};
+  s_pages[s_page_n++] = {PAGE_WEATHER, -1};
+  s_pages[s_page_n++] = {PAGE_SYSTEM, -1};
+  uint8_t target = 0;
+  if (old.kind == PAGE_ACCOUNT) {
+    for (uint8_t i = 1; i < s_page_n; ++i)
+      if (s_pages[i].kind == PAGE_ACCOUNT && !strcmp(g_ui.acc[s_pages[i].slot].id, s_account_id))
+        target = i;
+  } else target = page_index(old.kind);
+  const bool rebuild = s_have_page && (old.kind != s_pages[target].kind || old.slot != s_pages[target].slot);
+  s_page = target;
+  return rebuild;
+}
+
+uint8_t next_page(uint8_t cur, int dir, bool for_rotation) {
   int p = cur;
-  for (int i = 0; i < PAGE_COUNT; i++) {
-    p = (p + dir + PAGE_COUNT) % PAGE_COUNT;
-    if (page_enabled((PageId)p, for_rotation)) return (PageId)p;
+  for (int i = 0; i < s_page_n; i++) {
+    p = (p + dir + s_page_n) % s_page_n;
+    if (!for_rotation || s_pages[p].kind != PAGE_SYSTEM) return p;
   }
   return cur;
 }
 
-void page_build(PageId id, lv_obj_t* scr) {
-  switch (id) {
+void page_build(uint8_t index, lv_obj_t* scr) {
+  const UiPage& p = s_pages[index];
+  switch (p.kind) {
     case PAGE_OVERVIEW: page_overview_build(scr); break;
-    case PAGE_CLAUDE:   page_quota_build(scr, PROV_CLAUDE); break;
-    case PAGE_CODEX:    page_quota_build(scr, PROV_CODEX); break;
+    case PAGE_ACCOUNT:  page_quota_build(scr, p.slot); break;
     case PAGE_WEATHER:  page_weather_build(scr); break;
     case PAGE_SYSTEM:   page_system_build(scr); break;
-    default: break;
   }
 }
 
 void page_update(uint32_t dirty) {
   if (!s_have_page) return;
-  switch (s_page) {
+  switch (s_pages[s_page].kind) {
     case PAGE_OVERVIEW: page_overview_update(dirty); break;
-    case PAGE_CLAUDE:
-    case PAGE_CODEX:    page_quota_update(dirty); break;
+    case PAGE_ACCOUNT:  page_quota_update(dirty); break;
     case PAGE_WEATHER:  page_weather_update(dirty); break;
     case PAGE_SYSTEM:   page_system_update(dirty); break;
-    default: break;
   }
 }
 
 void gesture_cb(lv_event_t*) {
+  if (s_pages_pending) return;
   lv_indev_t* in = lv_indev_get_act();
   if (!in) return;
-  lv_dir_t d = lv_indev_get_gesture_dir(in);
+  const lv_dir_t d = lv_indev_get_gesture_dir(in);
   if (d == LV_DIR_LEFT) ui_goto(next_page(s_page, +1, false), +1);
   else if (d == LV_DIR_RIGHT) ui_goto(next_page(s_page, -1, false), -1);
-  else return;
+  else if (s_pages[s_page].kind == PAGE_OVERVIEW) {
+    // Cards/labels bubble gestures to the screen. Only the right column consumes vertical ones.
+    lv_point_t point;
+    lv_indev_get_point(in, &point);
+    if (point.x < 192 || point.y < 38 || point.y > 300 || !page_overview_swipe(d)) return;
+  } else return;
   lv_indev_wait_release(in);
 }
 
 // ---------------------------------------------------------------------------------------------
 // Top bar + dots
 void dot_click_cb(lv_event_t* e) {
-  PageId p = (PageId)(uintptr_t)lv_event_get_user_data(e);
+  uint8_t p = (uint8_t)(uintptr_t)lv_event_get_user_data(e);
   ui_goto(p, p > s_page ? +1 : -1);
 }
 
 void bar_long_press_cb(lv_event_t*) {
-  ui_goto(PAGE_SYSTEM, +1);
+  ui_goto(page_index(PAGE_SYSTEM), +1);
 }
 
 void build_overlay() {
@@ -234,7 +265,9 @@ void build_overlay() {
   s_date = ui_label(s_bar, FONT_12, C_DIM, "");
   lv_obj_set_pos(s_date, 76, 13);
   s_title = ui_label(s_bar, FONT_14, C_DIM, "");
-  lv_obj_align(s_title, LV_ALIGN_TOP_MID, 0, 10);
+  lv_obj_set_pos(s_title, 160, 10);
+  lv_obj_set_width(s_title, 244);
+  lv_label_set_long_mode(s_title, LV_LABEL_LONG_DOT);
 
   s_wifi = ui_label(s_bar, FONT_16, C_MUTED, LV_SYMBOL_WIFI);
   lv_obj_align(s_wifi, LV_ALIGN_TOP_RIGHT, -12, 8);
@@ -256,7 +289,7 @@ void build_overlay() {
   lv_obj_set_flex_flow(s_dots_box, LV_FLEX_FLOW_ROW);
   lv_obj_set_flex_align(s_dots_box, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
   lv_obj_set_style_pad_column(s_dots_box, 8, 0);
-  for (int i = 0; i < PAGE_COUNT; i++) {
+  for (int i = 0; i < UI_MAX_DOTS; i++) {
     lv_obj_t* d = lv_obj_create(s_dots_box);
     lv_obj_remove_style_all(d);
     lv_obj_set_size(d, 6, 6);
@@ -269,20 +302,51 @@ void build_overlay() {
     lv_obj_add_event_cb(d, dot_click_cb, LV_EVENT_CLICKED, (void*)(uintptr_t)i);
     s_dots[i] = d;
   }
+  s_page_number = ui_label(s_dots_box, FONT_12, C_DIM, "");
 }
 
 void update_dots() {
-  for (int i = 0; i < PAGE_COUNT; i++) {
+  const bool numbered = s_page_n > UI_MAX_DOTS;
+  for (int i = 0; i < UI_MAX_DOTS; i++) {
     lv_obj_t* d = s_dots[i];
-    if (!page_enabled((PageId)i, false)) { lv_obj_add_flag(d, LV_OBJ_FLAG_HIDDEN); continue; }
+    if (numbered || i >= s_page_n) { lv_obj_add_flag(d, LV_OBJ_FLAG_HIDDEN); continue; }
     lv_obj_clear_flag(d, LV_OBJ_FLAG_HIDDEN);
     const bool act = i == s_page;
     lv_obj_set_width(d, act ? 20 : 6);
-    lv_obj_set_style_bg_color(d, act ? page_color((PageId)i) : C_MUTED, 0);
-    if (act && i == PAGE_OVERVIEW) lv_obj_set_style_bg_color(d, C_TEXT, 0);
+    lv_obj_set_style_bg_color(d, act ? page_color(s_pages[i]) : C_MUTED, 0);
+    if (act && s_pages[i].kind == PAGE_OVERVIEW) lv_obj_set_style_bg_color(d, C_TEXT, 0);
   }
-  ui_set_text(s_title, (s_page == PAGE_SYSTEM && g_ui.sys.ap_mode) ? "Setup" : PAGE_TITLE[s_page]);
-  ui_set_color(s_title, s_page == PAGE_OVERVIEW || s_page == PAGE_SYSTEM ? C_DIM : page_color(s_page));
+  if (numbered) {
+    char b[16];
+    snprintf(b, sizeof(b), "%u/%u", s_page + 1, s_page_n);
+    ui_set_text(s_page_number, b);
+    lv_obj_clear_flag(s_page_number, LV_OBJ_FLAG_HIDDEN);
+  } else lv_obj_add_flag(s_page_number, LV_OBJ_FLAG_HIDDEN);
+  const UiPage& p = s_pages[s_page];
+  char title[40];
+  lv_label_set_long_mode(s_title, LV_LABEL_LONG_CLIP);
+  if (p.kind == PAGE_ACCOUNT) {
+    const AccountView& a = g_ui.acc[p.slot];
+    snprintf(title, sizeof(title), "%s%s%s", ui_provider_name(a.provider), a.label[0] ? " - " : "", a.label);
+    lv_obj_set_style_text_font(s_title, FONT_14, 0);
+    lv_obj_set_pos(s_title, 84, 10);
+    lv_obj_set_width(s_title, 336);
+    lv_obj_add_flag(s_date, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_align(s_alert, LV_ALIGN_TOP_RIGHT, -40, 9);
+    lv_obj_add_flag(s_city, LV_OBJ_FLAG_HIDDEN);
+  } else {
+    strlcpy(title, p.kind == PAGE_OVERVIEW ? "Overview" : p.kind == PAGE_WEATHER ? "Weather" :
+            g_ui.sys.ap_mode ? "Setup" : "System", sizeof(title));
+    lv_obj_set_style_text_font(s_title, FONT_14, 0);
+    lv_obj_clear_flag(s_date, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_pos(s_title, 190, 10);
+    lv_obj_set_width(s_title, 116);
+    lv_obj_align(s_alert, LV_ALIGN_TOP_RIGHT, -146, 9);
+    lv_obj_clear_flag(s_city, LV_OBJ_FLAG_HIDDEN);
+  }
+  lv_obj_update_layout(s_title);
+  ui_set_text(s_title, title);
+  ui_set_color(s_title, page_color(p));
 }
 
 void update_topbar() {
@@ -316,9 +380,10 @@ void update_topbar() {
   // alert: any provider error/critical usage or weather error
   bool alert = g_ui.wx.error[0] != 0;
   bool crit = false;
-  for (int p = 0; p < PROV_COUNT; p++) {
-    if (!g_ui.cfg.enabled[p]) continue;
-    const QuotaData& q = g_ui.quota[p];
+  for (int slot = 0; slot < g_ui.account_n; slot++) {
+    if (!g_ui.acc[slot].enabled) continue;
+    const QuotaData& q = g_ui.acc[slot].quota;
+    if (g_ui.acc[slot].auth.state == AUTH_S_ERROR) alert = true;
     if (!q.ok && q.error[0]) alert = true;
     if (q.five_hour.pct >= g_ui.cfg.crit || q.seven_day.pct >= g_ui.cfg.crit) crit = true;
   }
@@ -334,7 +399,7 @@ void update_ota() {
   static lv_obj_t* box = nullptr;
   static lv_obj_t* bar;
   static lv_obj_t* pct;
-  if (!g_state.ota_active) {
+  if (!g_ui.ota_active) {
     if (box) { lv_obj_del(box); box = nullptr; }
     return;
   }
@@ -352,7 +417,7 @@ void update_ota() {
     pct = ui_label(box, FONT_14, C_DIM, "");
     lv_obj_align(ui_label(box, FONT_12, C_MUTED, "Do not power off"), LV_ALIGN_CENTER, 0, 66);
   }
-  const uint8_t p = g_state.ota_pct;
+  const uint8_t p = g_ui.ota_pct;
   char b[8];
   snprintf(b, sizeof(b), "%u%%", p);
   ui_set_text(pct, b);
@@ -362,12 +427,12 @@ void update_ota() {
 }  // namespace
 
 // ---------------------------------------------------------------------------------------------
-const char* ui_provider_name(Provider p) { return p == PROV_CLAUDE ? "Claude Code" : "Codex"; }
+const char* ui_provider_name(Provider p) { return p == PROV_CLAUDE ? "Claude" : "Codex"; }
 
 void ui_request_calibration() { s_req_calibrate = true; }
 
-void ui_goto(PageId id, int dir, bool force) {
-  if (id >= PAGE_COUNT) return;
+void ui_goto(uint8_t id, int dir, bool force) {
+  if (id >= s_page_n || (s_pages_pending && !force)) return;
   if (s_have_page && id == s_page && !force) return;
   const uint32_t now = millis();
   if (s_have_page && (int32_t)(now - s_nav_lock_until) < 0) return;   // slide still running
@@ -375,6 +440,8 @@ void ui_goto(PageId id, int dir, bool force) {
   lv_obj_t* scr = ui_screen_create();
   lv_obj_add_event_cb(scr, gesture_cb, LV_EVENT_GESTURE, NULL);
   s_page = id;
+  const UiPage& page = s_pages[id];
+  strlcpy(s_account_id, page.kind == PAGE_ACCOUNT ? g_ui.acc[page.slot].id : "", sizeof(s_account_id));
   page_build(id, scr);
   const bool first = !s_have_page;
   s_have_page = true;
@@ -393,10 +460,11 @@ void ui_goto(PageId id, int dir, bool force) {
 void ui_init() {
   theme_init();
   poll_state(true);
+  rebuild_pages();
   build_overlay();
   update_topbar();
   s_ap_shown = g_ui.sys.ap_mode;
-  ui_goto(g_ui.sys.ap_mode ? PAGE_SYSTEM : PAGE_OVERVIEW, +1);
+  ui_goto(page_index(g_ui.sys.ap_mode ? PAGE_SYSTEM : PAGE_OVERVIEW), +1);
   s_last_poll_ms = s_last_tick_ms = s_last_hist_ms = millis();
 }
 
@@ -422,31 +490,32 @@ void ui_loop() {
     dirty |= DIRTY_TICK;
   }
 
-  if (dirty & DIRTY_CFG) {
-    display_set_flip(g_ui.cfg.flip);
+  if (dirty & DIRTY_CFG) display_set_flip(g_ui.cfg.flip);
+  if (dirty & DIRTY_ACCLIST) s_pages_pending = true;
+  // Never interrupt lv_scr_load_anim: its outgoing screen owns objects until auto-delete.
+  if (s_pages_pending && (int32_t)(now - s_nav_lock_until) >= 0) {
+    s_pages_pending = false;
+    if (rebuild_pages()) ui_goto(s_page, +1, true);
+    dirty = DIRTY_ALL;
     update_dots();
   }
-  if (dirty & (DIRTY_SYS | DIRTY_CFG)) {
-    // AP / setup mode forces the System page (setup variant); leaving AP mode returns to overview.
-    if (g_ui.sys.ap_mode != s_ap_shown) {
-      s_ap_shown = g_ui.sys.ap_mode;
-      s_nav_lock_until = 0;
-      ui_goto(s_ap_shown ? PAGE_SYSTEM : PAGE_OVERVIEW, +1, true);
-      dirty = 0;
-    }
-    if ((s_page == PAGE_CLAUDE || s_page == PAGE_CODEX) && !page_enabled(s_page, false))
-      ui_goto(PAGE_OVERVIEW, -1);
+  if (!s_pages_pending && g_ui.sys.ap_mode != s_ap_shown &&
+      (int32_t)(now - s_nav_lock_until) >= 0) {
+    s_ap_shown = g_ui.sys.ap_mode;
+    ui_goto(page_index(s_ap_shown ? PAGE_SYSTEM : PAGE_OVERVIEW), +1, true);
+    dirty = DIRTY_ALL;
   }
-  if (dirty) {
-    if (dirty & (DIRTY_TICK | DIRTY_SYS | DIRTY_CFG | DIRTY_WX | DIRTY_Q0 | DIRTY_Q1)) update_topbar();
+  if (dirty && !s_pages_pending) {
+    if (dirty & (DIRTY_TICK | DIRTY_SYS | DIRTY_CFG | DIRTY_WX | DIRTY_ACC | DIRTY_ACCLIST)) update_topbar();
     page_update(dirty);
   }
+  if (!s_pages_pending && s_pages[s_page].kind == PAGE_OVERVIEW) page_overview_loop();
 
   // Auto-rotate (paused for 60 s after any touch, never in setup mode)
   const UiCfg& c = g_ui.cfg;
-  if (c.rotate && c.rotate_sec >= 3 && !g_ui.sys.ap_mode && lv_disp_get_inactive_time(NULL) > 60000 &&
+  if (!s_pages_pending && c.rotate && c.rotate_sec >= 3 && !g_ui.sys.ap_mode && lv_disp_get_inactive_time(NULL) > 60000 &&
       now - s_last_nav_ms >= (uint32_t)c.rotate_sec * 1000u) {
-    PageId n = s_page == PAGE_SYSTEM ? PAGE_OVERVIEW : next_page(s_page, +1, true);
+    uint8_t n = s_pages[s_page].kind == PAGE_SYSTEM ? 0 : next_page(s_page, +1, true);
     if (n != s_page) ui_goto(n, +1);
     else s_last_nav_ms = now;
   }

@@ -3,12 +3,15 @@
 #include "ui_theme.h"
 #include "ui_icons.h"
 #include "ui_auth.h"
+#include "../display/display_port.h"
 #include <math.h>
 #include <ctype.h>
 
 namespace {
 struct QuotaCard {
   lv_obj_t* card;
+  lv_obj_t* name;
+  lv_obj_t* initials;
   lv_obj_t* plan;
   lv_obj_t* arc[2];
   lv_obj_t* val[2];
@@ -19,7 +22,7 @@ struct QuotaCard {
   UiAuthPanel auth;
 };
 
-struct {
+struct OverviewWidgets {
   lv_obj_t* icon;
   lv_obj_t* temp;
   lv_obj_t* deg;
@@ -30,22 +33,27 @@ struct {
   lv_obj_t* fc_day[3];
   lv_obj_t* fc_icon[3];
   lv_obj_t* fc_temp[3];
-  QuotaCard q[PROV_COUNT];
-  bool first;
-} W;
+  QuotaCard q[2];
+  lv_obj_t* indicator;
+  lv_obj_t* login_banner;
+  uint8_t slots[MAX_ACCOUNTS];
+  uint8_t count, pair;
+  uint32_t last_slide, anim_until;
+};
+OverviewWidgets& W = ui_widgets<OverviewWidgets>();
 
-const lv_color_t& accent(Provider p) {
-  static const lv_color_t c[2] = {C_CLAUDE, C_CODEX};
-  return c[p];
-}
+lv_color_t accent(Provider p) { return p == PROV_CLAUDE ? C_CLAUDE : C_CODEX; }
 
-void build_quota_card(QuotaCard& c, lv_obj_t* scr, Provider p, lv_coord_t y) {
-  c.card = ui_card(scr, 192, y, 280, 127);
-  lv_obj_t* dot = ui_dot(c.card, 10, accent(p));
-  lv_obj_set_pos(dot, 14, 13);
-  lv_obj_t* name = ui_label(c.card, FONT_16, C_TEXT, ui_provider_name(p));
-  lv_obj_set_pos(name, 30, 8);
-  c.plan = ui_badge(c.card, accent(p));
+void build_quota_card(QuotaCard& c, lv_obj_t* scr, lv_coord_t y) {
+  c.card = ui_card(scr, 192, y, 280, 122);
+  c.initials = ui_badge(c.card, C_MUTED);
+  lv_obj_set_pos(c.initials, 10, 9);
+  lv_obj_set_style_pad_hor(c.initials, 3, 0);
+  c.name = ui_label(c.card, FONT_12, C_TEXT, "");
+  lv_obj_set_pos(c.name, 48, 11);
+  lv_obj_set_width(c.name, 220);
+  lv_label_set_long_mode(c.name, LV_LABEL_LONG_CLIP);
+  c.plan = ui_badge(c.card, C_MUTED);
   lv_obj_align(c.plan, LV_ALIGN_TOP_RIGHT, -12, 9);
 
   static const char* const CAP[2] = {"5-HOUR", "7-DAY"};
@@ -71,78 +79,153 @@ void build_quota_card(QuotaCard& c, lv_obj_t* scr, Provider p, lv_coord_t y) {
   lv_obj_set_width(c.status, 190);
   lv_label_set_long_mode(c.status, LV_LABEL_LONG_DOT);
   c.mode = ui_label(c.card, FONT_12, C_MUTED, "");
-  lv_obj_align(c.mode, LV_ALIGN_BOTTOM_RIGHT, -12, -8);
-  ui_auth_build(c.auth,c.card,6,30,268,76,true);
+  lv_obj_align(c.mode, LV_ALIGN_TOP_RIGHT, -12, 104);
+  ui_auth_build(c.auth,c.card,6,30,268,72,true);
 }
 
-void update_quota_card(QuotaCard& c, Provider p, uint32_t dirty) {
-  const QuotaData& q = g_ui.quota[p];
-  const bool en = g_ui.cfg.enabled[p];
-  char b[64];
-  ui_auth_update(c.auth,p);
+// First letters of two words; a single word uses its first two non-space characters.
+void initials(char out[3], const char* name) {
+  out[0] = out[1] = '-'; out[2] = 0;
+  while (*name == ' ') ++name;
+  if (!*name) return;
+  out[0] = toupper((unsigned char)*name++);
+  const char* second = name;
+  while (*name && *name != ' ' && *name != '-' && *name != '_') ++name;
+  while (*name == ' ' || *name == '-' || *name == '_') ++name;
+  if (!*name) name = second;
+  if (*name) out[1] = toupper((unsigned char)*name);
+}
 
-  if (dirty & (DIRTY_Q(p) | DIRTY_CFG)) {
-    const QuotaWindow* w[2] = {&q.five_hour, &q.seven_day};
+int card_slot(int card) {
+  const int index = W.pair * 2 + card;
+  return index < W.count ? W.slots[index] : -1;
+}
+
+void update_quota_card(QuotaCard& c, int slot, uint32_t dirty) {
+  const AccountView* a = slot >= 0 ? &g_ui.acc[slot] : nullptr;
+  const QuotaData* q = a ? &a->quota : nullptr;
+  const lv_color_t ac = a ? accent(a->provider) : C_MUTED;
+  char b[64];
+  ui_auth_update(c.auth,slot,dirty);
+
+  if (dirty & (DIRTY_ACC | DIRTY_ACCLIST | DIRTY_CFG)) {
+    const char* name = a ? (a->label[0] ? a->label : ui_provider_name(a->provider)) : "No account";
+    lv_point_t size;
+    lv_txt_get_size(&size, name, FONT_12, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    const int spacing = size.x > 220 ? -1 : 0; // fit even 16 wide ASCII glyphs
+    lv_obj_set_style_text_letter_space(c.name, spacing, 0);
+    lv_obj_set_width(c.name, 220);
+    ui_set_text(c.name, name);
+    ui_set_color(c.name, ac);
+    char badge[3]; initials(badge, a ? name : "");
+    ui_set_text(c.initials, badge);
+    ui_set_color(c.initials, ac);
+    lv_obj_set_style_bg_color(c.initials, ui_dim_color(ac, 90), 0);
     for (int i = 0; i < 2; i++) {
-      float pct = en ? w[i]->pct : -1;
-      ui_arc_set(c.arc[i], pct, ui_level_color(pct, accent(p)), true);
+      const float pct = q ? (i ? q->seven_day.pct : q->five_hour.pct) : -1;
+      ui_arc_set(c.arc[i], pct, ui_level_color(pct, ac), true);
       fmt_pct(b, sizeof(b), pct);
       ui_set_text(c.val[i], b);
       ui_set_color(c.val[i], pct >= 0 ? C_TEXT : C_MUTED);
     }
-    if (q.plan[0] && en) {
+    lv_obj_set_width(c.name, 220);
+    lv_obj_add_flag(c.plan, LV_OBJ_FLAG_HIDDEN);
+    if (q && q->plan[0]) {
       char up[16];
       size_t i = 0;
-      for (; q.plan[i] && i < sizeof(up) - 1; i++) up[i] = (char)toupper((unsigned char)q.plan[i]);
+      for (; q->plan[i] && i < sizeof(up) - 1; i++) up[i] = toupper((unsigned char)q->plan[i]);
       up[i] = 0;
       ui_set_text(c.plan, up);
-      lv_obj_clear_flag(c.plan, LV_OBJ_FLAG_HIDDEN);
-    } else {
-      lv_obj_add_flag(c.plan, LV_OBJ_FLAG_HIDDEN);
+      ui_set_color(c.plan, ac);
+      lv_obj_set_style_bg_color(c.plan, ui_dim_color(ac, 90), 0);
+      lv_obj_update_layout(c.plan);
+      lv_txt_get_size(&size, name, FONT_12, spacing, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+      const int available = 220 - lv_obj_get_width(c.plan) - 8;
+      if (size.x <= available) {
+        lv_obj_set_width(c.name, available);
+        lv_obj_clear_flag(c.plan, LV_OBJ_FLAG_HIDDEN);
+      }
     }
-    ui_set_text(c.mode, !en ? "" : prov_mode_name(g_ui.cfg.mode[p]));
+    ui_set_text(c.mode, a ? prov_mode_name(a->mode) : "");
   }
 
-  // countdowns + status refresh every tick
-  const QuotaWindow* w[2] = {&q.five_hour, &q.seven_day};
   for (int i = 0; i < 2; i++) {
-    if (en && w[i]->pct >= 0) fmt_reset(b, sizeof(b), w[i]->reset);
-    else snprintf(b, sizeof(b), "--");
+    const QuotaWindow* w = q ? (i ? &q->seven_day : &q->five_hour) : nullptr;
+    if (w && w->pct >= 0) fmt_reset(b, sizeof(b), w->reset);
+    else strlcpy(b, "--", sizeof(b));
     ui_set_text(c.reset[i], b);
   }
-  lv_color_t sc;
+  lv_color_t sc = C_MUTED;
   bool err = false;
-  if (!en) {
-    snprintf(b, sizeof(b), "Disabled in settings");
-    sc = C_MUTED;
-  } else if (!q.updated && !q.error[0]) {
-    snprintf(b, sizeof(b), g_ui.cfg.direct[p] ? "Waiting for first fetch..." : "Waiting for bridge push...");
-    sc = C_MUTED;
-  } else if (!q.ok && q.error[0]) {
-    snprintf(b, sizeof(b), "%s", q.error);
-    sc = C_CRIT;
-    err = true;
+  if (!q) strlcpy(b, W.count ? "No more accounts" : "Enable accounts in WebUI", sizeof(b));
+  else if (!q->updated && !q->error[0])
+    strlcpy(b, a->mode != MODE_PUSH ? "Waiting for first fetch..." : "Waiting for bridge push...", sizeof(b));
+  else if (!q->ok && q->error[0]) {
+    strlcpy(b, q->error, sizeof(b)); sc = C_CRIT; err = true;
   } else {
-    char ago[24];
-    fmt_ago(ago, sizeof(ago), q.updated);
+    char ago[24]; fmt_ago(ago, sizeof(ago), q->updated);
     snprintf(b, sizeof(b), "Updated %s", ago);
-    // stale (> 30 min) -> amber
-    uint32_t now = ui_now();
-    sc = (now && q.updated && now - q.updated > 1800) ? C_WARN : C_OK;
+    const uint32_t now = ui_now();
+    sc = (now && q->updated && now - q->updated > 1800) ? C_WARN : C_OK;
+  }
+  if (a && a->mode == MODE_DEVICE) {
+    if (a->auth.state == AUTH_S_NONE || a->auth.state == AUTH_S_ERROR) {
+      strlcpy(b, "Login in WebUI", sizeof(b));
+      sc = a->auth.state == AUTH_S_ERROR ? C_CRIT : C_MUTED;
+    } else if (g_ui.login.slot == slot) strlcpy(b, "Finish login in browser", sizeof(b));
   }
   ui_set_text(c.status, b);
   ui_set_color(c.status, err ? ui_dim_color(C_CRIT, 200) : C_DIM);
   lv_obj_set_style_bg_color(c.status_dot, sc, 0);
-  if (en && g_ui.cfg.mode[p]==MODE_DEVICE) {
-    const AuthInfoLite& a=g_ui.auth[p];
-    if (a.state==AUTH_S_NONE || a.state==AUTH_S_ERROR) ui_set_text(c.status,"Login in WebUI");
-    else if (a.state==AUTH_S_PENDING) ui_set_text(c.status,"Finish login in browser");
+}
+
+void update_pair(uint32_t dirty) {
+  for (int i = 0; i < 2; ++i) update_quota_card(W.q[i], card_slot(i), dirty);
+  char b[12];
+  snprintf(b, sizeof(b), "%u/%u", W.pair + 1, (W.count + 1) / 2);
+  ui_set_text(W.indicator, b);
+  if (W.count > 2) lv_obj_clear_flag(W.indicator, LV_OBJ_FLAG_HIDDEN);
+  else lv_obj_add_flag(W.indicator, LV_OBJ_FLAG_HIDDEN);
+}
+
+void slide_y(void* obj, int32_t y) { lv_obj_set_y((lv_obj_t*)obj, y); }
+
+bool slide_pair(int dir) {
+  const uint32_t now = millis();
+  if (W.count <= 2 || (int32_t)(now - W.anim_until) < 0) return false;
+  const uint8_t pairs = (W.count + 1) / 2;
+  W.pair = (W.pair + pairs + dir) % pairs;
+  W.last_slide = now;
+  W.anim_until = now + 240;
+  update_pair(DIRTY_ALL); // reuse every card/widget; no screen or card rebuild
+  for (int i = 0; i < 2; ++i) {
+    const int y = i ? 166 : 38;
+    lv_anim_t anim;
+    lv_anim_init(&anim);
+    lv_anim_set_var(&anim, W.q[i].card);
+    lv_anim_set_exec_cb(&anim, slide_y);
+    lv_anim_set_values(&anim, y + dir * 10, y);
+    lv_anim_set_time(&anim, 220);
+    lv_anim_set_path_cb(&anim, lv_anim_path_ease_out);
+    lv_anim_start(&anim);
+  }
+  return true;
+}
+
+void rebuild_pairs() {
+  W.count = W.pair = 0;
+  for (uint8_t slot = 0; slot < g_ui.account_n; ++slot)
+    if (g_ui.acc[slot].enabled) W.slots[W.count++] = slot;
+  W.last_slide = millis(); W.anim_until = 0;
+  for (int i = 0; i < 2; ++i) {
+    lv_anim_del(W.q[i].card, slide_y);
+    lv_obj_set_y(W.q[i].card, i ? 166 : 38);
   }
 }
 }  // namespace
 
 void page_overview_build(lv_obj_t* scr) {
-  W.first = true;
+  new (&W) OverviewWidgets{};
   // ---- weather card ----
   lv_obj_t* wc = ui_card(scr, 8, 38, 176, 262);
   W.icon = wx_icon_create(wc, 78);
@@ -180,8 +263,17 @@ void page_overview_build(lv_obj_t* scr) {
   }
 
   // ---- quota cards ----
-  build_quota_card(W.q[PROV_CLAUDE], scr, PROV_CLAUDE, 38);
-  build_quota_card(W.q[PROV_CODEX], scr, PROV_CODEX, 173);
+  build_quota_card(W.q[0], scr, 38);
+  build_quota_card(W.q[1], scr, 166);
+  W.indicator = ui_label(scr, FONT_12, C_DIM, "");
+  lv_obj_set_pos(W.indicator, 192, 289);
+  lv_obj_set_width(W.indicator, 280);
+  lv_obj_set_style_text_align(W.indicator, LV_TEXT_ALIGN_CENTER, 0);
+  W.login_banner = ui_label(scr, FONT_12, C_WARN, "Login pending: WebUI");
+  lv_obj_set_pos(W.login_banner, 8, 302);
+  lv_obj_set_width(W.login_banner, 152);
+  lv_label_set_long_mode(W.login_banner, LV_LABEL_LONG_DOT);
+  rebuild_pairs();
 }
 
 void page_overview_update(uint32_t dirty) {
@@ -244,8 +336,31 @@ void page_overview_update(uint32_t dirty) {
       }
     }
   }
-  for (int p = 0; p < PROV_COUNT; p++)
-    if (dirty & (DIRTY_Q((Provider)p) | DIRTY_CFG | DIRTY_TICK))
-      update_quota_card(W.q[p], (Provider)p, dirty);
-  W.first = false;
+  if (dirty & DIRTY_ACCLIST) rebuild_pairs();
+  if (dirty & (DIRTY_ACC | DIRTY_ACCLIST | DIRTY_CFG | DIRTY_TICK)) update_pair(dirty);
+  if (g_ui.login.slot >= 0) lv_obj_clear_flag(W.login_banner, LV_OBJ_FLAG_HIDDEN);
+  else lv_obj_add_flag(W.login_banner, LV_OBJ_FLAG_HIDDEN);
+
+  // One diagnostic per boot when the six-account Overview is first populated.
+  static bool logged_six = false;
+  if (!logged_six && W.count == MAX_ACCOUNTS) {
+    logged_six = true;
+    lv_mem_monitor_t mem;
+    lv_mem_monitor(&mem);
+    Serial.printf("overview accounts=%u lvgl used=%u free=%u maxblk=%u frag=%u%%\n",
+                  W.count, (unsigned)(mem.total_size - mem.free_size), (unsigned)mem.free_size,
+                  (unsigned)mem.free_biggest_size, mem.frag_pct);
+  }
+}
+
+void page_overview_loop() {
+  if (g_ui.cfg.acc_slide && W.count > 2 && !display_touch_recent(30000) &&
+      millis() - W.last_slide >= (uint32_t)g_ui.cfg.acc_slide_sec * 1000u)
+    slide_pair(+1);
+}
+
+bool page_overview_swipe(lv_dir_t dir) {
+  if (dir != LV_DIR_TOP && dir != LV_DIR_BOTTOM) return false;
+  slide_pair(dir == LV_DIR_TOP ? +1 : -1);
+  return true;
 }

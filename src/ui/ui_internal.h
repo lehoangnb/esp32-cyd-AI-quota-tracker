@@ -1,23 +1,27 @@
 // Shared declarations between the UI modules (W2-internal).
 #pragma once
 #include <lvgl.h>
+#include <new>
+#include <type_traits>
 #include "../app_state.h"
 #include "../config.h"
 
-enum PageId : uint8_t { PAGE_OVERVIEW = 0, PAGE_CLAUDE, PAGE_CODEX, PAGE_WEATHER, PAGE_SYSTEM, PAGE_COUNT };
+enum PageKind : uint8_t { PAGE_OVERVIEW, PAGE_ACCOUNT, PAGE_WEATHER, PAGE_SYSTEM };
+struct UiPage { PageKind kind; int8_t slot; };
+constexpr uint8_t UI_MAX_PAGES = MAX_ACCOUNTS + 3;
+constexpr uint8_t UI_MAX_DOTS = 10;
 
 // Dirty bits passed to page update functions
 enum : uint32_t {
   DIRTY_WX    = 1u << 0,
-  DIRTY_Q0    = 1u << 1,   // claude quota (+history)
-  DIRTY_Q1    = 1u << 2,   // codex quota (+history)
+  DIRTY_ACC   = 1u << 1,   // any account quota/auth (+history or pending login)
+  DIRTY_ACCLIST = 1u << 2, // account order, identity, labels, enabled/mode
   DIRTY_SYS   = 1u << 3,
   DIRTY_CFG   = 1u << 4,
   DIRTY_TICK  = 1u << 5,   // 1 Hz: countdowns, "updated x ago", clock
   DIRTY_HIST  = 1u << 6,   // history resampled (sliding window)
   DIRTY_ALL   = 0xFFFFFFFFu,
 };
-#define DIRTY_Q(p) ((p) == PROV_CLAUDE ? DIRTY_Q0 : DIRTY_Q1)
 
 #define CHART_PTS 96          // 24 h / 15 min buckets (max of the 5-min samples in each bucket)
 
@@ -36,36 +40,60 @@ struct UiCfg {
   bool     auto_dim = true;
   uint8_t  night_brightness = 15, night_start = 23, night_end = 6;
   bool     flip = false;
-  bool     enabled[PROV_COUNT] = {true, true};
-  bool     direct[PROV_COUNT]  = {false, false};
-  ProvMode mode[PROV_COUNT] = {MODE_PUSH, MODE_PUSH};
+  bool     acc_slide = true;
+  uint16_t acc_slide_sec = 6;
   char     city[32] = "";
   char     device_name[24] = "";
+};
+
+struct AccountView {
+  QuotaData quota;
+  AuthInfoLite auth;
+  UiHist hist;
+  char id[ACC_ID_LEN] = ""; // retain page identity across slot compaction/reorder
+  char label[ACC_LABEL_LEN] = "";
+  Provider provider = PROV_CLAUDE;
+  ProvMode mode = MODE_PUSH;
+  bool enabled = false;
 };
 
 // Snapshot of g_state taken under state_lock() — only touched on the LVGL core.
 struct UiSnapshot {
   WeatherData wx;
-  QuotaData   quota[PROV_COUNT];
-  AuthInfoLite auth[PROV_COUNT];
-  struct { int8_t slot=-1; char user_code[32]=""; char verification_uri[96]=""; } login; // slot maps to Provider
-  UiHist      hist[PROV_COUNT];
+  AccountView acc[MAX_ACCOUNTS];
+  uint8_t account_n = 0;
+  PendingLogin login;
   SysInfo     sys;
   UiCfg       cfg;
+  bool ota_active = false;
+  uint8_t ota_pct = 0;
 };
 extern UiSnapshot g_ui;
 
 // Navigation / misc (ui.cpp)
-void        ui_goto(PageId id, int dir, bool force = false);
+void        ui_goto(uint8_t index, int dir, bool force = false);
 void        ui_request_calibration();            // deferred to ui_loop (outside LVGL)
 const char* ui_provider_name(Provider p);
 
 // Pages
 void page_overview_build(lv_obj_t* scr);
 void page_overview_update(uint32_t dirty);
-void page_quota_build(lv_obj_t* scr, Provider p);
+void page_overview_loop();
+bool page_overview_swipe(lv_dir_t dir);
+void page_quota_build(lv_obj_t* scr, uint8_t slot);
 void page_quota_update(uint32_t dirty);
 void page_weather_build(lv_obj_t* scr);
 void page_weather_update(uint32_t dirty);
 void page_system_build(lv_obj_t* scr);
 void page_system_update(uint32_t dirty);
+
+// Only the current page needs C++ widget handles. The outgoing LVGL screen owns its objects
+// until auto-delete; its draw/animation callbacks use LVGL objects, never these handles.
+// Share this small arena across pages to stay within ESP32's static DRAM segment.
+constexpr size_t UI_WIDGET_BYTES = 64 * sizeof(void*); // 256 B on ESP32
+alignas(8) extern uint8_t g_ui_widgets[UI_WIDGET_BYTES];
+template<class T> T& ui_widgets() {
+  static_assert(sizeof(T) <= sizeof(g_ui_widgets), "page widget handles exceed arena");
+  static_assert(alignof(T) <= 8 && std::is_trivially_destructible<T>::value, "invalid page handles");
+  return *reinterpret_cast<T*>(g_ui_widgets);
+}

@@ -58,9 +58,9 @@ struct QuotaData {
   uint8_t     extra_n = 0;
 };
 
-// ---------- History (24 h, 5-min samples) ----------
-#define HIST_N 288
-#define HIST_INTERVAL_S 300
+// ---------- History (24 h, 15-min samples; matches the 96-bucket TFT chart, keeps DRAM free for TLS) ----------
+#define HIST_N 96
+#define HIST_INTERVAL_S 900
 
 // RAM only (never persisted): omit two padding bytes per sample on a no-PSRAM ESP32.
 struct __attribute__((packed)) HistPoint { uint32_t t; int8_t p5; int8_t p7; };

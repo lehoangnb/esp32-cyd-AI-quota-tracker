@@ -273,7 +273,7 @@ bool net_apply_push(JsonVariantConst b, char* err, size_t errlen) {
 
 // ---------------- History sampler ----------------
 
-// Called by net_task once per 5-min slot: append current 5h/7d % for each enabled provider whose
+// Called by net_task once per 15-min history slot: append current 5h/7d % for each enabled provider whose
 // data is newer than 15 min. (Pushes/fetches also add points; HistoryRing coalesces per slot.)
 void history_sample_all(uint32_t now) {
   StateGuard g;
