@@ -1,6 +1,7 @@
 // Vector weather icons: drawn at render time in a 100x100 unit space scaled to the object size.
 // One plain lv_obj per icon (no image data, no FS). W2.
 #include "ui_icons.h"
+#include "ui_internal.h"
 #include "ui_theme.h"
 
 #define COL_CLOUD       lv_color_hex(0xDCE3EE)
@@ -30,31 +31,31 @@ WxKind wx_kind(uint8_t c) {
 
 const char* wx_text(uint8_t c) {
   switch (c) {
-    case 0:  return "Clear sky";
-    case 1:  return "Mainly clear";
-    case 2:  return "Partly cloudy";
-    case 3:  return "Overcast";
-    case 45: return "Fog";
-    case 48: return "Rime fog";
-    case 51: return "Light drizzle";
-    case 53: return "Drizzle";
-    case 55: return "Dense drizzle";
-    case 56: case 57: return "Freezing drizzle";
-    case 61: return "Light rain";
-    case 63: return "Rain";
-    case 65: return "Heavy rain";
-    case 66: case 67: return "Freezing rain";
-    case 71: return "Light snow";
-    case 73: return "Snow";
-    case 75: return "Heavy snow";
-    case 77: return "Snow grains";
-    case 80: return "Light showers";
-    case 81: return "Showers";
-    case 82: return "Heavy showers";
-    case 85: case 86: return "Snow showers";
-    case 95: return "Thunderstorm";
-    case 96: case 99: return "Storm + hail";
-    default: return "Unknown";
+    case 0:  return tr("Clear sky", "Trời quang");
+    case 1:  return tr("Mainly clear", "Ít mây");
+    case 2:  return tr("Partly cloudy", "Mây rải rác");
+    case 3:  return tr("Overcast", "Nhiều mây");
+    case 45: return tr("Fog", "Sương mù");
+    case 48: return tr("Rime fog", "Sương giá");
+    case 51: return tr("Light drizzle", "Mưa phùn nhẹ");
+    case 53: return tr("Drizzle", "Mưa phùn");
+    case 55: return tr("Dense drizzle", "Mưa phùn dày");
+    case 56: case 57: return tr("Freezing drizzle", "Mưa phùn lạnh");
+    case 61: return tr("Light rain", "Mưa nhỏ");
+    case 63: return tr("Rain", "Mưa");
+    case 65: return tr("Heavy rain", "Mưa to");
+    case 66: case 67: return tr("Freezing rain", "Mưa băng");
+    case 71: return tr("Light snow", "Tuyết nhẹ");
+    case 73: return tr("Snow", "Tuyết");
+    case 75: return tr("Heavy snow", "Tuyết dày");
+    case 77: return tr("Snow grains", "Hạt tuyết");
+    case 80: return tr("Light showers", "Mưa rào nhẹ");
+    case 81: return tr("Showers", "Mưa rào");
+    case 82: return tr("Heavy showers", "Mưa rào to");
+    case 85: case 86: return tr("Snow showers", "Mưa tuyết");
+    case 95: return tr("Thunderstorm", "Dông");
+    case 96: case 99: return tr("Storm + hail", "Dông, mưa đá");
+    default: return tr("Unknown", "Không rõ");
   }
 }
 

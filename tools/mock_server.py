@@ -44,7 +44,7 @@ CONFIG = {
         {"id": "claude", "provider": "claude", "label": "", "enabled": True, "mode": "push", "token": "", "interval_min": 5},
         {"id": "codex", "provider": "codex", "label": "", "enabled": True, "mode": "push", "token": "", "account_id": "", "interval_min": 5}],
     "display": {"brightness": 80, "auto_dim": True, "night_brightness": 15, "night_start": 23, "night_end": 6,
-                "rotate_screens": True, "rotate_sec": 15, "theme": "dark", "flip": False, "acc_slide": True, "acc_slide_sec": 6},
+                "rotate_screens": True, "rotate_sec": 15, "theme": "dark", "lang": "vi", "flip": False, "acc_slide": True, "acc_slide_sec": 6},
     "alerts": {"warn_pct": 75, "crit_pct": 90, "led": True},
 }
 DEFAULT_CONFIG = copy.deepcopy(CONFIG)

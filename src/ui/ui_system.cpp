@@ -67,12 +67,12 @@ void calib_cb(lv_event_t*) { ui_request_calibration(); }
 void pw_reset_cb(lv_event_t*) {
   if (!W.pw_armed) {
     W.pw_armed = millis() | 1;
-    ui_set_text(W.pw_lbl, "Confirm?");
+    ui_set_text(W.pw_lbl, tr("Confirm?", "Chắc chưa?"));
     return;
   }
   W.pw_armed = 0;
   web_auth_reset();
-  ui_set_text(W.pw_lbl, "Cleared");
+  ui_set_text(W.pw_lbl, tr("Cleared", "Đã xoá"));
 }
 
 lv_obj_t* make_btn(lv_obj_t* parent, const char* txt, lv_coord_t x, lv_coord_t y, lv_coord_t w, lv_event_cb_t cb) {
@@ -91,37 +91,38 @@ lv_obj_t* make_btn(lv_obj_t* parent, const char* txt, lv_coord_t x, lv_coord_t y
 
 void build_setup(lv_obj_t* scr) {
   lv_obj_t* a = ui_card(scr, 8, 38, 300, 262);
-  lv_obj_t* t = ui_label(a, FONT_28, C_WEATHER, "WiFi setup");
+  lv_obj_t* t = ui_label(a, FONT_28, C_WEATHER, tr("WiFi setup", "Cài đặt WiFi"));
   lv_obj_set_pos(t, 16, 10);
-  lv_obj_t* l = ui_label(a, FONT_14, C_DIM, "1  Join this WiFi network:");
+  lv_obj_t* l = ui_label(a, FONT_14, C_DIM, tr("1  Join this WiFi network:", "1  Kết nối mạng WiFi này:"));
   lv_obj_set_pos(l, 16, 54);
   W.ap_ssid = ui_label(a, FONT_20, C_TEXT, "AIQ-Setup");
   lv_obj_set_pos(W.ap_ssid, 36, 74);
-  l = ui_label(a, FONT_12, C_MUTED, "Open network - no password");
+  l = ui_label(a, FONT_12, C_MUTED, tr("Open network - no password", "Mạng mở - không mật khẩu"));
   lv_obj_set_pos(l, 36, 98);
-  l = ui_label(a, FONT_14, C_DIM, "2  Open in your browser:");
+  l = ui_label(a, FONT_14, C_DIM, tr("2  Open in your browser:", "2  Mở trên trình duyệt:"));
   lv_obj_set_pos(l, 16, 124);
   l = ui_label(a, FONT_20, C_WEATHER, "http://192.168.4.1");
   lv_obj_set_pos(l, 36, 144);
-  l = ui_label(a, FONT_12, C_MUTED, "(most phones open it automatically)");
+  l = ui_label(a, FONT_12, C_MUTED, tr("(most phones open it automatically)", "(đa số điện thoại tự mở trang)"));
   lv_obj_set_pos(l, 36, 168);
-  l = ui_label(a, FONT_14, C_DIM, "3  Enter your WiFi + settings and press Save. The device restarts.");
+  l = ui_label(a, FONT_14, C_DIM, tr("3  Enter your WiFi + settings and press Save. The device restarts.", "3  Nhập WiFi + cài đặt rồi nhấn Lưu. Thiết bị sẽ khởi động lại."));
   lv_obj_set_width(l, 268);
   lv_obj_set_pos(l, 16, 192);
 
   lv_obj_t* b = ui_card(scr, 316, 38, 156, 262);
   W.qr = make_qr(b, 118);
   lv_obj_align(W.qr, LV_ALIGN_TOP_MID, 0, 16);
-  l = ui_label(b, FONT_14, C_TEXT, "Scan to join");
+  l = ui_label(b, FONT_14, C_TEXT, tr("Scan to join", "Quét để kết nối"));
   lv_obj_align(l, LV_ALIGN_TOP_MID, 0, 158);
-  l = ui_label(b, FONT_12, C_DIM, "then open\n192.168.4.1");
+  l = ui_label(b, FONT_12, C_DIM, tr("then open\n192.168.4.1", "rồi mở\n192.168.4.1"));
   lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
   lv_obj_align(l, LV_ALIGN_TOP_MID, 0, 182);
 }
 
 void build_normal(lv_obj_t* scr) {
   lv_obj_t* a = ui_card(scr, 8, 38, 300, 168);
-  static const char* const CAP[R_N] = {"WiFi", "IP address", "Signal", "Uptime", "Free heap", "UI memory", "Clock", "Firmware"};
+  const char* const CAP[R_N] = {"WiFi", tr("IP address", "Địa chỉ IP"), tr("Signal", "Tín hiệu"), tr("Uptime", "Đã chạy"),
+                                tr("Free heap", "RAM trống"), tr("UI memory", "Bộ nhớ UI"), tr("Clock", "Đồng hồ"), "Firmware"};
   for (int i = 0; i < R_N; i++) {
     const lv_coord_t y = 8 + i * 19;
     lv_obj_t* c = ui_label(a, FONT_12, C_MUTED, CAP[i]);
@@ -135,7 +136,7 @@ void build_normal(lv_obj_t* scr) {
   lv_obj_t* b = ui_card(scr, 316, 38, 156, 168);
   W.qr = make_qr(b, 100);
   lv_obj_align(W.qr, LV_ALIGN_TOP_MID, 0, 10);
-  lv_obj_t* l = ui_label(b, FONT_12, C_DIM, "Open WebUI");
+  lv_obj_t* l = ui_label(b, FONT_12, C_DIM, tr("Open WebUI", "Mở WebUI"));
   lv_obj_align(l, LV_ALIGN_TOP_MID, 0, 122);
   W.url = ui_label(b, FONT_12, C_WEATHER, "");
   lv_obj_set_width(W.url, 146);
@@ -144,7 +145,7 @@ void build_normal(lv_obj_t* scr) {
   lv_obj_align(W.url, LV_ALIGN_TOP_MID, 0, 140);
 
   lv_obj_t* c = ui_card(scr, 8, 212, 464, 88);
-  l = ui_label(c, FONT_14, C_TEXT, LV_SYMBOL_IMAGE "  Brightness");
+  l = ui_label(c, FONT_14, C_TEXT, tr(LV_SYMBOL_IMAGE "  Brightness", LV_SYMBOL_IMAGE "  Độ sáng"));
   lv_obj_set_pos(l, 12, 10);
   W.slider = lv_slider_create(c);
   lv_obj_set_pos(W.slider, 150, 15);
@@ -161,9 +162,9 @@ void build_normal(lv_obj_t* scr) {
   W.bri_val = ui_label(c, FONT_14, C_DIM, "");
   lv_obj_align(W.bri_val, LV_ALIGN_TOP_RIGHT, -12, 10);
 
-  make_btn(c, LV_SYMBOL_REFRESH "  Refresh now", 12, 46, 150, refresh_cb);
-  if (display_touch_is_resistive()) make_btn(c, LV_SYMBOL_EDIT "  Calibrate touch", 172, 46, 170, calib_cb);
-  lv_obj_t* pw = make_btn(c, "Reset pwd", 352, 46, 100, pw_reset_cb);
+  make_btn(c, tr(LV_SYMBOL_REFRESH "  Refresh now", LV_SYMBOL_REFRESH "  Làm mới"), 12, 46, 150, refresh_cb);
+  if (display_touch_is_resistive()) make_btn(c, tr(LV_SYMBOL_EDIT "  Calibrate touch", LV_SYMBOL_EDIT "  Chỉnh cảm ứng"), 172, 46, 170, calib_cb);
+  lv_obj_t* pw = make_btn(c, tr("Reset pwd", "Xoá mã"), 352, 46, 100, pw_reset_cb);
   W.pw_lbl = lv_obj_get_child(pw, 0);
 }
 }  // namespace
@@ -199,10 +200,10 @@ void page_system_update(uint32_t dirty) {
 
   if (dirty & (DIRTY_SYS | DIRTY_CFG)) {
     if (s.wifi_connected) ui_set_text(W.row[R_WIFI], s.ssid);
-    else ui_set_text(W.row[R_WIFI], "not connected");
+    else ui_set_text(W.row[R_WIFI], tr("not connected", "chưa kết nối"));
     ui_set_text(W.row[R_IP], s.ip[0] ? s.ip : "--");
     if (s.wifi_connected) {
-      const char* q = s.rssi > -60 ? "excellent" : s.rssi > -70 ? "good" : s.rssi > -80 ? "fair" : "weak";
+      const char* q = s.rssi > -60 ? tr("excellent", "rất tốt") : s.rssi > -70 ? tr("good", "tốt") : s.rssi > -80 ? tr("fair", "khá") : tr("weak", "yếu");
       snprintf(b, sizeof(b), "%d dBm  (%s)", s.rssi, q);
     } else {
       snprintf(b, sizeof(b), "--");
@@ -216,7 +217,7 @@ void page_system_update(uint32_t dirty) {
       ui_set_text(W.url, b);
       set_qr(b);
     } else {
-      ui_set_text(W.url, "no network");
+      ui_set_text(W.url, tr("no network", "không có mạng"));
     }
     if (!lv_obj_has_state(W.slider, LV_STATE_PRESSED)) {
       const uint8_t v = display_get_brightness();
@@ -229,25 +230,25 @@ void page_system_update(uint32_t dirty) {
   if (dirty & DIRTY_TICK) {
     if (W.pw_armed && millis() - W.pw_armed > 4000) {
       W.pw_armed = 0;
-      ui_set_text(W.pw_lbl, "Reset pwd");
+      ui_set_text(W.pw_lbl, tr("Reset pwd", "Xoá mã"));
     }
     const uint32_t up = millis() / 1000;
     char d[24];
     fmt_dur(d, sizeof(d), (int32_t)up);
     ui_set_text(W.row[R_UPTIME], up < 60 ? "<1m" : d);
-    snprintf(b, sizeof(b), "%u KB  (min %u KB)", (unsigned)(ESP.getFreeHeap() / 1024), (unsigned)(ESP.getMinFreeHeap() / 1024));
+    snprintf(b, sizeof(b), tr("%u KB  (min %u KB)", "%u KB  (thấp nhất %u KB)"), (unsigned)(ESP.getFreeHeap() / 1024), (unsigned)(ESP.getMinFreeHeap() / 1024));
     ui_set_text(W.row[R_HEAP], b);
     lv_mem_monitor_t m;
     lv_mem_monitor(&m);
-    snprintf(b, sizeof(b), "LVGL %u%% used, frag %u%%", m.used_pct, m.frag_pct);
+    snprintf(b, sizeof(b), tr("LVGL %u%% used, frag %u%%", "LVGL %u%%, phân mảnh %u%%"), m.used_pct, m.frag_pct);
     ui_set_text(W.row[R_UIMEM], b);
     if (s.time_synced) {
       char hm[8];
       fmt_hhmm(hm, sizeof(hm), ui_now());
-      snprintf(b, sizeof(b), "NTP synced  %s", hm);
+      snprintf(b, sizeof(b), tr("NTP synced  %s", "Đã đồng bộ NTP  %s"), hm);
       ui_set_text(W.row[R_CLOCK], b);
     } else {
-      ui_set_text(W.row[R_CLOCK], "not synced");
+      ui_set_text(W.row[R_CLOCK], tr("not synced", "chưa đồng bộ"));
     }
   }
 }

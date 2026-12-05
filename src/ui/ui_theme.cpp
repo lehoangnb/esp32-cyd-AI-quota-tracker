@@ -333,7 +333,7 @@ void fmt_pct(char* b, size_t n, float pct) {
 void fmt_dur(char* b, size_t n, int32_t s) {
   if (s < 60) { snprintf(b, n, "<1m"); return; }
   int32_t m = s / 60, h = m / 60, d = h / 24;
-  if (d > 0) snprintf(b, n, "%ldd %ldh", (long)d, (long)(h % 24));
+  if (d > 0) snprintf(b, n, tr("%ldd %ldh", "%ldng %ldh"), (long)d, (long)(h % 24));
   else if (h > 0) snprintf(b, n, "%ldh %02ldm", (long)h, (long)(m % 60));
   else snprintf(b, n, "%ldm", (long)m);
 }
@@ -341,19 +341,19 @@ void fmt_dur(char* b, size_t n, int32_t s) {
 void fmt_reset(char* b, size_t n, uint32_t reset) {
   uint32_t now = ui_now();
   if (!reset || !now) { snprintf(b, n, "--"); return; }
-  if (reset <= now) { snprintf(b, n, "now"); return; }
+  if (reset <= now) { snprintf(b, n, "%s", tr("now", "ngay")); return; }
   fmt_dur(b, n, (int32_t)(reset - now));
 }
 
 void fmt_ago(char* b, size_t n, uint32_t t) {
   uint32_t now = ui_now();
-  if (!t) { snprintf(b, n, "never"); return; }
+  if (!t) { snprintf(b, n, "%s", tr("never", "chưa có")); return; }
   if (!now || t < 1700000000UL) { snprintf(b, n, "--"); return; }   // pre-SNTP stamp
   int32_t d = (int32_t)(now - t);
-  if (d < 45) { snprintf(b, n, "just now"); return; }
+  if (d < 45) { snprintf(b, n, "%s", tr("just now", "vừa xong")); return; }
   char tmp[16];
   fmt_dur(tmp, sizeof(tmp), d);
-  snprintf(b, n, "%s ago", tmp);
+  snprintf(b, n, tr("%s ago", "%s trước"), tmp);
 }
 
 void fmt_temp(char* b, size_t n, float t) {
@@ -370,10 +370,11 @@ void fmt_hhmm(char* b, size_t n, uint32_t t) {
 }
 
 const char* fmt_wday(uint32_t t) {
-  static const char* const D[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+  static const char* const EN[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+  static const char* const VI[] = {"CN", "T2", "T3", "T4", "T5", "T6", "T7"};
   if (!t) return "---";
   time_t tt = t + 12 * 3600;   // daily timestamps are local midnight; noon avoids TZ edge cases
   struct tm tm;
   localtime_r(&tt, &tm);
-  return D[tm.tm_wday % 7];
+  return (g_ui.cfg.vi ? VI : EN)[tm.tm_wday % 7];
 }

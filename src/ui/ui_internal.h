@@ -40,6 +40,7 @@ struct UiCfg {
   bool     auto_dim = true;
   uint8_t  night_brightness = 15, night_start = 23, night_end = 6;
   bool     flip = false;
+  bool     vi = true;
   bool     acc_slide = true;
   uint16_t acc_slide_sec = 6;
   char     city[32] = "";
@@ -69,6 +70,9 @@ struct UiSnapshot {
   uint8_t ota_pct = 0;
 };
 extern UiSnapshot g_ui;
+
+// TFT language (display.lang). UTF-8 literals; glyphs come from fonts/font_vi_*.c.
+inline const char* tr(const char* en, const char* vi) { return g_ui.cfg.vi ? vi : en; }
 
 // Navigation / misc (ui.cpp)
 void        ui_goto(uint8_t index, int dir, bool force = false);

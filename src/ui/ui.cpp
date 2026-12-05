@@ -31,6 +31,7 @@ uint32_t s_last_poll_ms = 0;
 uint32_t s_last_tick_ms = 0;
 uint32_t s_last_hist_ms = 0;
 bool     s_ap_shown = false;
+bool     s_vi_shown = true;
 bool     s_req_calibrate = false;
 
 uint32_t r_wx = ~0u, r_acc[MAX_ACCOUNTS], r_accounts = ~0u, r_sys = ~0u, r_cfg = ~0u;
@@ -94,6 +95,7 @@ void copy_cfg() {
   u.night_start = c.display.night_start;
   u.night_end = c.display.night_end;
   u.flip = c.display.flip;
+  u.vi = c.display.vi;
   u.acc_slide = c.display.acc_slide;
   u.acc_slide_sec = c.display.acc_slide_sec;
   strlcpy(u.city, c.city.c_str(), sizeof(u.city));
@@ -335,8 +337,8 @@ void update_dots() {
     lv_obj_align(s_alert, LV_ALIGN_TOP_RIGHT, -40, 9);
     lv_obj_add_flag(s_city, LV_OBJ_FLAG_HIDDEN);
   } else {
-    strlcpy(title, p.kind == PAGE_OVERVIEW ? "Overview" : p.kind == PAGE_WEATHER ? "Weather" :
-            g_ui.sys.ap_mode ? "Setup" : "System", sizeof(title));
+    strlcpy(title, p.kind == PAGE_OVERVIEW ? tr("Overview", "Tổng quan") : p.kind == PAGE_WEATHER ? tr("Weather", "Thời tiết") :
+            g_ui.sys.ap_mode ? tr("Setup", "Cài đặt") : tr("System", "Hệ thống"), sizeof(title));
     lv_obj_set_style_text_font(s_title, FONT_14, 0);
     lv_obj_clear_flag(s_date, LV_OBJ_FLAG_HIDDEN);
     lv_obj_set_pos(s_title, 190, 10);
@@ -358,11 +360,12 @@ void update_topbar() {
     localtime_r(&t, &tm);
     strftime(b, sizeof(b), "%H:%M", &tm);
     ui_set_text(s_time, b);
-    strftime(b, sizeof(b), "%a, %d %b", &tm);
+    if (g_ui.cfg.vi) snprintf(b, sizeof(b), "%s, %02d/%02d", fmt_wday(now - 12 * 3600), tm.tm_mday, tm.tm_mon + 1);
+    else strftime(b, sizeof(b), "%a, %d %b", &tm);
     ui_set_text(s_date, b);
   } else {
     ui_set_text(s_time, "--:--");
-    ui_set_text(s_date, g_ui.sys.wifi_connected ? "syncing time" : "");
+    ui_set_text(s_date, g_ui.sys.wifi_connected ? tr("syncing time", "đang đồng bộ") : "");
   }
   lv_obj_align_to(s_date, s_time, LV_ALIGN_OUT_RIGHT_BOTTOM, 8, -3);
 
@@ -370,12 +373,12 @@ void update_topbar() {
   if (s.ap_mode) {
     ui_set_text(s_wifi, LV_SYMBOL_WIFI);
     ui_set_color(s_wifi, C_WEATHER);
-    ui_set_text(s_city, "Setup mode");
+    ui_set_text(s_city, tr("Setup mode", "Chế độ cài đặt"));
   } else {
     ui_set_text(s_wifi, LV_SYMBOL_WIFI);
     lv_color_t c = !s.wifi_connected ? C_MUTED : s.rssi > -60 ? C_TEXT : s.rssi > -75 ? C_WARN : C_CRIT;
     ui_set_color(s_wifi, c);
-    ui_set_text(s_city, s.wifi_connected ? g_ui.cfg.city : "offline");
+    ui_set_text(s_city, s.wifi_connected ? g_ui.cfg.city : tr("offline", "mất mạng"));
   }
   // alert: any provider error/critical usage or weather error
   bool alert = g_ui.wx.error[0] != 0;
@@ -411,11 +414,11 @@ void update_ota() {
     lv_obj_set_style_bg_opa(box, LV_OPA_COVER, 0);
     lv_obj_add_flag(box, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_clear_flag(box, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_align(ui_label(box, FONT_20, C_TEXT, "Updating firmware"), LV_ALIGN_CENTER, 0, -44);
+    lv_obj_align(ui_label(box, FONT_20, C_TEXT, tr("Updating firmware", "Đang cập nhật firmware")), LV_ALIGN_CENTER, 0, -44);
     bar = ui_bar(box, 320, 10);
     lv_obj_align(bar, LV_ALIGN_CENTER, 0, 0);
     pct = ui_label(box, FONT_14, C_DIM, "");
-    lv_obj_align(ui_label(box, FONT_12, C_MUTED, "Do not power off"), LV_ALIGN_CENTER, 0, 66);
+    lv_obj_align(ui_label(box, FONT_12, C_MUTED, tr("Do not power off", "Không được tắt nguồn")), LV_ALIGN_CENTER, 0, 66);
   }
   const uint8_t p = g_ui.ota_pct;
   char b[8];
@@ -464,6 +467,7 @@ void ui_init() {
   build_overlay();
   update_topbar();
   s_ap_shown = g_ui.sys.ap_mode;
+  s_vi_shown = g_ui.cfg.vi;
   ui_goto(page_index(g_ui.sys.ap_mode ? PAGE_SYSTEM : PAGE_OVERVIEW), +1);
   s_last_poll_ms = s_last_tick_ms = s_last_hist_ms = millis();
 }
@@ -503,6 +507,12 @@ void ui_loop() {
       (int32_t)(now - s_nav_lock_until) >= 0) {
     s_ap_shown = g_ui.sys.ap_mode;
     ui_goto(page_index(s_ap_shown ? PAGE_SYSTEM : PAGE_OVERVIEW), +1, true);
+    dirty = DIRTY_ALL;
+  }
+  // Static captions are set at build time, so a language change rebuilds the visible page.
+  if (!s_pages_pending && g_ui.cfg.vi != s_vi_shown && (int32_t)(now - s_nav_lock_until) >= 0) {
+    s_vi_shown = g_ui.cfg.vi;
+    ui_goto(s_page, +1, true);
     dirty = DIRTY_ALL;
   }
   if (dirty && !s_pages_pending) {

@@ -31,6 +31,7 @@ struct DisplayCfg {
   uint16_t rotate_sec = 15;
   bool    flip = false;            // rotate 180°
   String  theme = "dark";
+  bool    vi = true;               // TFT language: "vi" | "en"
   bool acc_slide = true;
   uint16_t acc_slide_sec = 6;
 };

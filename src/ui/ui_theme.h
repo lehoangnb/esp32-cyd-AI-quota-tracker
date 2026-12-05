@@ -24,11 +24,17 @@
 #define C_TEMP      lv_color_hex(0xFBBF24)
 #define C_RAIN      lv_color_hex(0x60A5FA)
 
-#define FONT_12 (&lv_font_montserrat_12)
-#define FONT_14 (&lv_font_montserrat_14)
-#define FONT_16 (&lv_font_montserrat_16)
-#define FONT_20 (&lv_font_montserrat_20)
-#define FONT_28 (&lv_font_montserrat_28)
+// 12..28 add Vietnamese letters and fall back to Montserrat; 40/48 only show digits.
+LV_FONT_DECLARE(font_vi_12)
+LV_FONT_DECLARE(font_vi_14)
+LV_FONT_DECLARE(font_vi_16)
+LV_FONT_DECLARE(font_vi_20)
+LV_FONT_DECLARE(font_vi_28)
+#define FONT_12 (&font_vi_12)
+#define FONT_14 (&font_vi_14)
+#define FONT_16 (&font_vi_16)
+#define FONT_20 (&font_vi_20)
+#define FONT_28 (&font_vi_28)
 #define FONT_40 (&lv_font_montserrat_40)
 #define FONT_48 (&lv_font_montserrat_48)
 

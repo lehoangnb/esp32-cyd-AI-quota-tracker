@@ -34,8 +34,9 @@ struct WeatherWidgets {
 WeatherWidgets& W = ui_widgets<WeatherWidgets>();
 
 const char* compass(uint16_t deg) {
-  static const char* const C[8] = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
-  return C[((deg % 360) * 2 + 45) / 90 % 8];
+  static const char* const EN[8] = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
+  static const char* const VI[8] = {"B", "ĐB", "Đ", "ĐN", "N", "TN", "T", "TB"};
+  return (g_ui.cfg.vi ? VI : EN)[((deg % 360) * 2 + 45) / 90 % 8];
 }
 
 void bar_color_cb(lv_event_t* e) {
@@ -82,7 +83,8 @@ void page_weather_build(lv_obj_t* scr) {
 
   // ---- details grid ----
   lv_obj_t* cb = ui_card(scr, 212, 38, 260, 124);
-  static const char* const CAP[D_N] = {"FEELS LIKE", "HUMIDITY", "WIND", "UV INDEX", "PRESSURE", "SUNRISE / SET"};
+  const char* const CAP[D_N] = {tr("FEELS LIKE", "Cảm giác"), tr("HUMIDITY", "Độ ẩm"), tr("WIND", "Gió"),
+                                tr("UV INDEX", "Chỉ số UV"), tr("PRESSURE", "Áp suất"), tr("SUNRISE / SET", "Mọc / lặn")};
   for (int i = 0; i < D_N; i++) {
     const lv_coord_t x = 12 + (i % 2) * 124, y = 8 + (i / 2) * 38;
     lv_obj_t* c = ui_label(cb, FONT_12, C_MUTED, CAP[i]);
@@ -93,10 +95,10 @@ void page_weather_build(lv_obj_t* scr) {
 
   // ---- 24 h chart ----
   lv_obj_t* cc = ui_card(scr, 8, 168, 290, 132);
-  lv_obj_t* h = ui_label(cc, FONT_14, C_TEXT, "Next 24 h");
+  lv_obj_t* h = ui_label(cc, FONT_14, C_TEXT, tr("Next 24 h", "24 giờ tới"));
   lv_obj_set_pos(h, 12, 6);
-  legend(cc, 96, 8, C_TEMP, "Temp", false);
-  legend(cc, 162, 8, C_RAIN, "Rain", true);
+  legend(cc, 96, 8, C_TEMP, tr("Temp", "Nhiệt"), false);
+  legend(cc, 162, 8, C_RAIN, tr("Rain", "Mưa"), true);
   W.range = ui_label(cc, FONT_12, C_DIM, "");
   lv_obj_align(W.range, LV_ALIGN_TOP_RIGHT, -12, 8);
 
@@ -136,7 +138,7 @@ void page_weather_build(lv_obj_t* scr) {
   }
   lv_obj_set_style_text_align(W.hours[0], LV_TEXT_ALIGN_LEFT, 0);
   lv_obj_set_x(W.hours[0], 12);
-  W.empty = ui_label(cc, FONT_12, C_MUTED, "No forecast yet");
+  W.empty = ui_label(cc, FONT_12, C_MUTED, tr("No forecast yet", "Chưa có dự báo"));
   lv_obj_align(W.empty, LV_ALIGN_CENTER, 0, 4);
 
   // ---- 5-day list ----
@@ -176,14 +178,14 @@ void page_weather_update(uint32_t dirty) {
     lv_obj_align_to(W.deg, W.temp, LV_ALIGN_OUT_RIGHT_TOP, 3, 6);
     lv_obj_align_to(W.unit, W.temp, LV_ALIGN_OUT_RIGHT_TOP, 14, 4);
 
-    if (!have) ui_set_text(W.cond, wx.error[0] ? wx.error : "Waiting for weather");
+    if (!have) ui_set_text(W.cond, wx.error[0] ? wx.error : tr("Waiting for weather", "Đang chờ thời tiết"));
     else ui_set_text(W.cond, wx_text(wx.code));
     ui_set_color(W.cond, have ? C_TEXT : C_MUTED);
     if (wx.daily_n > 0) {
       char hi[8], lo[8];
       fmt_temp(hi, sizeof(hi), wx.daily[0].tmax);
       fmt_temp(lo, sizeof(lo), wx.daily[0].tmin);
-      snprintf(b, sizeof(b), "High %s  Low %s  Rain %u%%", hi, lo, wx.daily[0].pop);
+      snprintf(b, sizeof(b), tr("High %s  Low %s  Rain %u%%", "Cao %s  Thấp %s  Mưa %u%%"), hi, lo, wx.daily[0].pop);
     } else {
       b[0] = 0;
     }
@@ -201,7 +203,7 @@ void page_weather_update(uint32_t dirty) {
     ui_set_text(W.det[D_WIND], b);
     if (have && !isnan(wx.uv)) {
       const float u = wx.uv;
-      snprintf(b, sizeof(b), "%.1f %s", u, u < 3 ? "Low" : u < 6 ? "Mod" : u < 8 ? "High" : u < 11 ? "V.High" : "Extr");
+      snprintf(b, sizeof(b), "%.1f %s", u, u < 3 ? tr("Low", "Thấp") : u < 6 ? tr("Mod", "Vừa") : u < 8 ? tr("High", "Cao") : u < 11 ? tr("V.High", "Rất cao") : tr("Extr", "Cực cao"));
     } else {
       snprintf(b, sizeof(b), "--");
     }
@@ -256,7 +258,7 @@ void page_weather_update(uint32_t dirty) {
     for (int i = 0; i < 5; i++) {
       const int idx = i * 23 / 4;   // 0, 5, 11, 17, 23
       if (idx < n && wx.hourly[idx].t) {
-        if (i == 0) snprintf(b, sizeof(b), "now");
+        if (i == 0) strlcpy(b, tr("now", "nay"), sizeof(b));
         else {
           char hm[8];
           fmt_hhmm(hm, sizeof(hm), wx.hourly[idx].t);
@@ -272,7 +274,7 @@ void page_weather_update(uint32_t dirty) {
     // 5-day
     for (int i = 0; i < WX_DAILY_N; i++) {
       if (i < wx.daily_n) {
-        ui_set_text(W.fc_day[i], i == 0 ? "Today" : fmt_wday(wx.daily[i].t));
+        ui_set_text(W.fc_day[i], i == 0 ? tr("Today", "Nay") : fmt_wday(wx.daily[i].t));
         wx_icon_set(W.fc_icon[i], wx.daily[i].code, true, true);
         char hi[8], lo[8];
         fmt_temp(hi, sizeof(hi), wx.daily[i].tmax);

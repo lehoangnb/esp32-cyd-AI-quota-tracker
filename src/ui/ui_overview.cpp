@@ -56,7 +56,7 @@ void build_quota_card(QuotaCard& c, lv_obj_t* scr, lv_coord_t y) {
   c.plan = ui_badge(c.card, C_MUTED);
   lv_obj_align(c.plan, LV_ALIGN_TOP_RIGHT, -12, 9);
 
-  static const char* const CAP[2] = {"5-HOUR", "7-DAY"};
+  const char* const CAP[2] = {tr("5-HOUR", "5 giờ"), tr("7-DAY", "7 ngày")};
   for (int i = 0; i < 2; i++) {
     const lv_coord_t x0 = 8 + i * 136;
     c.arc[i] = ui_arc(c.card, 68, 8);
@@ -66,11 +66,13 @@ void build_quota_card(QuotaCard& c, lv_obj_t* scr, lv_coord_t y) {
     lv_obj_set_style_text_align(c.val[i], LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_align_to(c.val[i], c.arc[i], LV_ALIGN_CENTER, 0, 2);
     lv_obj_t* cap = ui_label(c.card, FONT_12, C_DIM, CAP[i]);
-    lv_obj_set_pos(cap, x0 + 74, 38);
-    c.reset[i] = ui_label(c.card, FONT_16, C_TEXT, "--");
-    lv_obj_set_pos(c.reset[i], x0 + 74, 54);
-    lv_obj_t* r = ui_label(c.card, FONT_12, C_MUTED, "to reset");
-    lv_obj_set_pos(r, x0 + 74, 74);
+    lv_obj_set_pos(cap, x0 + 72, 38);
+    c.reset[i] = ui_label(c.card, FONT_14, C_TEXT, "--");
+    lv_obj_set_pos(c.reset[i], x0 + 72, 55);
+    lv_obj_set_size(c.reset[i], 62, 16);       // right column ends at the card border
+    lv_label_set_long_mode(c.reset[i], LV_LABEL_LONG_CLIP);
+    lv_obj_t* r = ui_label(c.card, FONT_12, C_MUTED, tr("to reset", "còn lại"));
+    lv_obj_set_pos(r, x0 + 72, 74);
   }
   c.status_dot = ui_dot(c.card, 6, C_MUTED);
   lv_obj_set_pos(c.status_dot, 14, 110);
@@ -109,7 +111,7 @@ void update_quota_card(QuotaCard& c, int slot, uint32_t dirty) {
   ui_auth_update(c.auth,slot,dirty);
 
   if (dirty & (DIRTY_ACC | DIRTY_ACCLIST | DIRTY_CFG)) {
-    const char* name = a ? (a->label[0] ? a->label : ui_provider_name(a->provider)) : "No account";
+    const char* name = a ? (a->label[0] ? a->label : ui_provider_name(a->provider)) : tr("No account", "Không có tài khoản");
     lv_point_t size;
     lv_txt_get_size(&size, name, FONT_12, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
     const int spacing = size.x > 220 ? -1 : 0; // fit even 16 wide ASCII glyphs
@@ -157,22 +159,22 @@ void update_quota_card(QuotaCard& c, int slot, uint32_t dirty) {
   }
   lv_color_t sc = C_MUTED;
   bool err = false;
-  if (!q) strlcpy(b, W.count ? "No more accounts" : "Enable accounts in WebUI", sizeof(b));
+  if (!q) strlcpy(b, W.count ? tr("No more accounts", "Hết tài khoản") : tr("Enable accounts in WebUI", "Bật tài khoản trên WebUI"), sizeof(b));
   else if (!q->updated && !q->error[0])
-    strlcpy(b, a->mode != MODE_PUSH ? "Waiting for first fetch..." : "Waiting for bridge push...", sizeof(b));
+    strlcpy(b, a->mode != MODE_PUSH ? tr("Waiting for first fetch...", "Đang chờ lần tải đầu...") : tr("Waiting for bridge push...", "Đang chờ bridge gửi..."), sizeof(b));
   else if (!q->ok && q->error[0]) {
     strlcpy(b, q->error, sizeof(b)); sc = C_CRIT; err = true;
   } else {
     char ago[24]; fmt_ago(ago, sizeof(ago), q->updated);
-    snprintf(b, sizeof(b), "Updated %s", ago);
+    snprintf(b, sizeof(b), tr("Updated %s", "Cập nhật %s"), ago);
     const uint32_t now = ui_now();
     sc = (now && q->updated && now - q->updated > 1800) ? C_WARN : C_OK;
   }
   if (a && a->mode == MODE_DEVICE) {
     if (a->auth.state == AUTH_S_NONE || a->auth.state == AUTH_S_ERROR) {
-      strlcpy(b, "Login in WebUI", sizeof(b));
+      strlcpy(b, tr("Login in WebUI", "Đăng nhập trên WebUI"), sizeof(b));
       sc = a->auth.state == AUTH_S_ERROR ? C_CRIT : C_MUTED;
-    } else if (g_ui.login.slot == slot) strlcpy(b, "Finish login in browser", sizeof(b));
+    } else if (g_ui.login.slot == slot) strlcpy(b, tr("Finish login in browser", "Hoàn tất trên trình duyệt"), sizeof(b));
   }
   ui_set_text(c.status, b);
   ui_set_color(c.status, err ? ui_dim_color(C_CRIT, 200) : C_DIM);
@@ -269,7 +271,7 @@ void page_overview_build(lv_obj_t* scr) {
   lv_obj_set_pos(W.indicator, 192, 289);
   lv_obj_set_width(W.indicator, 280);
   lv_obj_set_style_text_align(W.indicator, LV_TEXT_ALIGN_CENTER, 0);
-  W.login_banner = ui_label(scr, FONT_12, C_WARN, "Login pending: WebUI");
+  W.login_banner = ui_label(scr, FONT_12, C_WARN, tr("Login pending: WebUI", "Chờ đăng nhập: WebUI"));
   lv_obj_set_pos(W.login_banner, 8, 302);
   lv_obj_set_width(W.login_banner, 152);
   lv_label_set_long_mode(W.login_banner, LV_LABEL_LONG_DOT);
@@ -297,7 +299,7 @@ void page_overview_update(uint32_t dirty) {
     lv_obj_align_to(W.deg, W.temp, LV_ALIGN_OUT_RIGHT_TOP, 3, 8);
     lv_obj_align_to(W.unit, W.temp, LV_ALIGN_OUT_RIGHT_TOP, 15, 6);
 
-    if (!have) ui_set_text(W.cond, wx.error[0] ? wx.error : "No weather yet");
+    if (!have) ui_set_text(W.cond, wx.error[0] ? wx.error : tr("No weather yet", "Chưa có thời tiết"));
     else ui_set_text(W.cond, wx_text(wx.code));
     ui_set_color(W.cond, have ? C_TEXT : C_MUTED);
 
@@ -305,7 +307,7 @@ void page_overview_update(uint32_t dirty) {
       char hi[8], lo[8];
       fmt_temp(hi, sizeof(hi), wx.daily[0].tmax);
       fmt_temp(lo, sizeof(lo), wx.daily[0].tmin);
-      snprintf(b, sizeof(b), "H %s   L %s   " LV_SYMBOL_TINT " %u%%", hi, lo, wx.daily[0].pop);
+      snprintf(b, sizeof(b), tr("H %s   L %s   " LV_SYMBOL_TINT " %u%%", "Cao %s  Thấp %s  " LV_SYMBOL_TINT " %u%%"), hi, lo, wx.daily[0].pop);
     } else {
       b[0] = 0;
     }
@@ -313,7 +315,7 @@ void page_overview_update(uint32_t dirty) {
     if (have) {
       char fl[8];
       fmt_temp(fl, sizeof(fl), wx.feels);
-      snprintf(b, sizeof(b), "Feels %s  -  Humidity %u%%", fl, wx.hum);
+      snprintf(b, sizeof(b), tr("Feels %s  -  Humidity %u%%", "Cảm giác %s  -  Ẩm %u%%"), fl, wx.hum);
     } else {
       b[0] = 0;
     }

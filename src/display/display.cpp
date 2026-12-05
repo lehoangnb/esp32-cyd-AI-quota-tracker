@@ -15,6 +15,7 @@
 #include <esp_heap_caps.h>
 
 #include "../config.h"
+#include "../ui/ui_theme.h"
 
 #define DISP_W 480
 #define DISP_H 320
@@ -183,7 +184,7 @@ void display_init() {
   lv_disp_t* disp = lv_disp_drv_register(&s_disp_drv);
 
   lv_theme_t* th = lv_theme_default_init(disp, lv_color_hex(0x4FC3F7), lv_color_hex(0xD97757),
-                                         true, &lv_font_montserrat_14);
+                                         true, FONT_14);
   lv_disp_set_theme(disp, th);
 
   lv_indev_drv_init(&s_indev_drv);

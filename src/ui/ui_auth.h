@@ -22,7 +22,7 @@ inline void ui_auth_build(UiAuthPanel& panel,lv_obj_t* parent,lv_coord_t x,lv_co
   lv_obj_set_pos(panel.box,x,y); lv_obj_set_size(panel.box,width,height);
   lv_obj_set_style_bg_color(panel.box,C_CARD,0); lv_obj_set_style_bg_opa(panel.box,LV_OPA_COVER,0);
   lv_obj_clear_flag(panel.box,LV_OBJ_FLAG_SCROLLABLE|LV_OBJ_FLAG_CLICKABLE);
-  panel.label=ui_label(panel.box,compact?FONT_20:FONT_28,C_TEXT,"Login in WebUI");
+  panel.label=ui_label(panel.box,compact?FONT_20:FONT_28,C_TEXT,tr("Login in WebUI","Đăng nhập trên WebUI"));
   lv_obj_set_width(panel.label,width); lv_label_set_long_mode(panel.label,LV_LABEL_LONG_WRAP);
   lv_obj_set_style_text_align(panel.label,LV_TEXT_ALIGN_CENTER,0);
   lv_obj_align(panel.label,LV_ALIGN_CENTER,0,0);
@@ -60,6 +60,6 @@ inline void ui_auth_update(UiAuthPanel& panel,int slot,uint32_t dirty) {
     if (panel.qr) lv_obj_add_flag(panel.qr,LV_OBJ_FLAG_HIDDEN);
     lv_obj_set_width(panel.label,lv_obj_get_width(panel.box));
     lv_obj_align(panel.label,LV_ALIGN_CENTER,0,0);
-    ui_set_text(panel.label,login?"Login in WebUI":"Continue in WebUI");
+    ui_set_text(panel.label,login?tr("Login in WebUI","Đăng nhập trên WebUI"):tr("Continue in WebUI","Tiếp tục trên WebUI"));
   }
 }

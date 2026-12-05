@@ -58,7 +58,7 @@ void page_quota_build(lv_obj_t* scr, uint8_t slot) {
 
   // ---- gauges card ----
   lv_obj_t* ga = ui_card(scr, 8, 38, 300, 124);
-  static const char* const CAP[2] = {"5-HOUR", "7-DAY"};
+  const char* const CAP[2] = {tr("5-HOUR", "5 giờ"), tr("7-DAY", "7 ngày")};
   for (int i = 0; i < 2; i++) {
     W.arc[i] = ui_arc(ga, 96, 10);
     lv_obj_set_pos(W.arc[i], 27 + i * 150, 4);
@@ -79,7 +79,7 @@ void page_quota_build(lv_obj_t* scr, uint8_t slot) {
 
   // ---- limits card ----
   lv_obj_t* lc = ui_card(scr, 316, 38, 156, 124);
-  lv_obj_t* t = ui_label(lc, FONT_14, C_TEXT, "Limits");
+  lv_obj_t* t = ui_label(lc, FONT_14, C_TEXT, tr("Limits", "Hạn mức"));
   lv_obj_set_pos(t, 10, 7);
   W.plan = ui_badge(lc, ac);
   lv_obj_align(W.plan, LV_ALIGN_TOP_RIGHT, -10, 8);
@@ -94,12 +94,12 @@ void page_quota_build(lv_obj_t* scr, uint8_t slot) {
     W.ex_bar[i] = ui_bar(lc, 136, 5);
     lv_obj_set_pos(W.ex_bar[i], 10, y + 16);
   }
-  W.ex_none = ui_label(lc, FONT_12, C_MUTED, "No extra limits");
+  W.ex_none = ui_label(lc, FONT_12, C_MUTED, tr("No extra limits", "Không có mục khác"));
   lv_obj_set_pos(W.ex_none, 10, 34);
 
   // ---- history chart card ----
   lv_obj_t* cc = ui_card(scr, 8, 168, 464, 132);
-  lv_obj_t* h = ui_label(cc, FONT_14, C_TEXT, "Last 24 h");
+  lv_obj_t* h = ui_label(cc, FONT_14, C_TEXT, tr("Last 24 h", "24 giờ qua"));
   lv_obj_set_pos(h, 12, 6);
   legend(cc, 96, 8, ac, "5h");
   legend(cc, 146, 8, accent7(p), "7d");
@@ -133,10 +133,10 @@ void page_quota_build(lv_obj_t* scr, uint8_t slot) {
   lv_chart_set_ext_y_array(W.chart, W.s7, s_y7[W.buffer]);
   lv_chart_set_ext_y_array(W.chart, W.s5, s_y5[W.buffer]);
 
-  W.chart_empty = ui_label(cc, FONT_12, C_MUTED, "History builds up as data arrives (5-min samples)");
+  W.chart_empty = ui_label(cc, FONT_12, C_MUTED, tr("History builds up as data arrives (5-min samples)", "Lịch sử hiện dần khi có dữ liệu (mẫu 5 phút)"));
   lv_obj_align(W.chart_empty, LV_ALIGN_TOP_MID, 20, 60);
 
-  static const char* const XL[3] = {"-24h", "-12h", "now"};
+  const char* const XL[3] = {"-24h", "-12h", tr("now", "nay")};
   for (int i = 0; i < 3; i++) {
     lv_obj_t* l = ui_label(cc, FONT_12, C_MUTED, XL[i]);
     if (i == 0) lv_obj_set_pos(l, 40, 112);
@@ -185,7 +185,7 @@ void page_quota_update(uint32_t dirty) {
       const QuotaExtra& e = q.extra[i];
       lv_obj_clear_flag(W.ex_label[i], LV_OBJ_FLAG_HIDDEN);
       lv_obj_clear_flag(W.ex_val[i], LV_OBJ_FLAG_HIDDEN);
-      ui_set_text(W.ex_label[i], e.label[0] ? e.label : "Limit");
+      ui_set_text(W.ex_label[i], e.label[0] ? e.label : tr("Limit", "Hạn mức"));
       if (e.pct >= 0) {
         fmt_pct(b, sizeof(b), e.pct);
         ui_set_text(W.ex_val[i], b);
@@ -198,7 +198,7 @@ void page_quota_update(uint32_t dirty) {
     }
     if (n == 0) lv_obj_clear_flag(W.ex_none, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_add_flag(W.ex_none, LV_OBJ_FLAG_HIDDEN);
-    ui_set_text(W.ex_none, en ? "No extra limits" : "Disabled in settings");
+    ui_set_text(W.ex_none, en ? tr("No extra limits", "Không có mục khác") : tr("Disabled in settings", "Đã tắt trong cài đặt"));
   }
 
   if (dirty & (DIRTY_ACC | DIRTY_ACCLIST | DIRTY_HIST | DIRTY_CFG)) {
@@ -217,20 +217,20 @@ void page_quota_update(uint32_t dirty) {
     char d[24];
     if (en && w[i]->pct >= 0 && w[i]->reset) {
       fmt_reset(d, sizeof(d), w[i]->reset);
-      snprintf(b, sizeof(b), "resets in %s", d);
+      snprintf(b, sizeof(b), tr("resets in %s", "đặt lại sau %s"), d);
     } else {
-      snprintf(b, sizeof(b), "reset time unknown");
+      snprintf(b, sizeof(b), tr("reset time unknown", "chưa rõ giờ đặt lại"));
     }
     ui_set_text(W.reset[i], b);
   }
   bool err = false;
-  if (!en) snprintf(b, sizeof(b), "Disabled");
-  else if (!q.updated && !q.error[0]) snprintf(b, sizeof(b), a.mode != MODE_PUSH ? "Waiting for first fetch" : "Waiting for bridge push");
+  if (!en) snprintf(b, sizeof(b), tr("Disabled", "Đã tắt"));
+  else if (!q.updated && !q.error[0]) snprintf(b, sizeof(b), a.mode != MODE_PUSH ? tr("Waiting for first fetch", "Đang chờ lần tải đầu") : tr("Waiting for bridge push", "Đang chờ bridge gửi"));
   else if (!q.ok && q.error[0]) { snprintf(b, sizeof(b), LV_SYMBOL_WARNING " %s", q.error); err = true; }
   else {
     char ago[24];
     fmt_ago(ago, sizeof(ago), q.updated);
-    snprintf(b, sizeof(b), "Updated %s", ago);
+    snprintf(b, sizeof(b), tr("Updated %s", "Cập nhật %s"), ago);
   }
   ui_set_text(W.status, b);
   ui_set_color(W.status, err ? ui_dim_color(C_CRIT, 210) : C_DIM);

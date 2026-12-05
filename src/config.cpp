@@ -65,6 +65,7 @@ void config_to_json(JsonDocument& doc, bool mask) {
   d["rotate_screens"] = c.display.rotate_screens;
   d["rotate_sec"] = c.display.rotate_sec;
   d["theme"] = c.display.theme;
+  d["lang"] = c.display.vi ? "vi" : "en";
   d["flip"] = c.display.flip;
   d["acc_slide"] = c.display.acc_slide;
   d["acc_slide_sec"] = c.display.acc_slide_sec;
@@ -254,6 +255,7 @@ bool config_merge_json(JsonVariantConst in, String* error) {
     get_bool(d["rotate_screens"], c.display.rotate_screens);
     get_num(d["rotate_sec"], c.display.rotate_sec, 3, 3600);
     get_str(d["theme"], c.display.theme, 16);
+    if (d["lang"].is<const char*>()) c.display.vi = strcmp(d["lang"].as<const char*>(), "en") != 0;
     get_bool(d["flip"], c.display.flip);
     get_bool(d["acc_slide"], c.display.acc_slide);
     get_num(d["acc_slide_sec"], c.display.acc_slide_sec, 3, 60);
