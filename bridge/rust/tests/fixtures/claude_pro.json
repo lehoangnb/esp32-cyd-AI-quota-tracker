@@ -1,0 +1,24 @@
+{
+  "five_hour": {"utilization": 21.0, "utilization_precise": 20.4, "resets_at": "2026-12-05T04:49:59.829870+00:00",
+                "limit_dollars": null, "used_dollars": null, "remaining_dollars": null, "locked_reason": null},
+  "seven_day": {"utilization": 23.0, "utilization_precise": 22.6, "resets_at": "2026-12-09T20:59:59.829895+00:00",
+                "limit_dollars": null, "used_dollars": null, "remaining_dollars": null, "locked_reason": null},
+  "seven_day_oauth_apps": null,
+  "seven_day_opus": null,
+  "seven_day_sonnet": null,
+  "seven_day_cowork": null,
+  "tangelo": null,
+  "extra_usage": {"is_enabled": false, "monthly_limit": null, "used_credits": null, "utilization": null,
+                  "currency": null, "decimal_places": null, "disabled_reason": null, "user_disabled": false,
+                  "spend_limit_reached": false, "credits_can_pay": "no", "credits_ever_enabled": false,
+                  "daily": null, "weekly": null},
+  "limits": [
+    {"kind": "session", "group": "session", "percent": 21, "severity": "normal",
+     "resets_at": "2026-12-05T04:49:59.829870+00:00", "scope": null, "is_active": false, "percent_precise": 20.4},
+    {"kind": "weekly_all", "group": "weekly", "percent": 23, "severity": "normal",
+     "resets_at": "2026-12-09T20:59:59.829895+00:00", "scope": null, "is_active": true, "percent_precise": 22.6}
+  ],
+  "spend": {"used": {"amount_minor": 0, "currency": "USD", "exponent": 2}, "limit": null, "percent": 0,
+            "severity": "normal", "enabled": false},
+  "member_dashboard_available": false
+}

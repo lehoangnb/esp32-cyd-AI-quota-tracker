@@ -1,0 +1,108 @@
+// AI Quota + Weather Dashboard — ESP32-3248S035 (CYD 3.5"). Entry point (W1).
+// Core 1: Arduino loop -> LVGL/UI (W2). Core 0: net_task (WiFi/NTP/HTTPS) + AsyncTCP web server.
+#include <Arduino.h>
+#include "app_state.h"
+#include "config.h"
+#include "display/display.h"
+#include "ui/ui.h"
+#include "net/net.h"
+#include "net/auth.h"
+#include "web/web_server.h"
+
+// RGB status LED, active LOW
+#define LED_R 4
+#define LED_G 16
+#define LED_B 17
+
+static void led_set(bool r, bool g, bool b) {
+  digitalWrite(LED_R, r ? LOW : HIGH);
+  digitalWrite(LED_G, g ? LOW : HIGH);
+  digitalWrite(LED_B, b ? LOW : HIGH);
+}
+
+// Target backlight from config: night window (local time) when auto_dim, else day brightness.
+static uint8_t target_brightness() {
+  StateGuard g;
+  const DisplayCfg& d = config_get().display;
+  uint8_t day = d.brightness;
+  if (!d.auto_dim || !g_state.sys.time_synced || d.night_start == d.night_end) return day;
+  time_t t = time(nullptr);
+  struct tm lt;
+  localtime_r(&t, &lt);
+  int h = lt.tm_hour;
+  bool night = d.night_start > d.night_end ? (h >= d.night_start || h < d.night_end)
+                                           : (h >= d.night_start && h < d.night_end);
+  return night ? d.night_brightness : day;
+}
+
+// LED: green < warn <= amber < crit <= red, by the highest known % among enabled providers.
+static void led_update() {
+  bool en;
+  float maxp = -1;
+  uint8_t warn, crit;
+  {
+    StateGuard g;
+    const AppConfig& c = config_get();
+    en = c.led_alerts;
+    warn = c.warn_pct;
+    crit = c.crit_pct;
+    const ProviderCfg* pc[PROV_COUNT] = {&c.claude, &c.codex};
+    for (uint8_t i = 0; i < PROV_COUNT; i++) {
+      if (!pc[i]->enabled || !g_state.quota[i].updated) continue;
+      maxp = max(maxp, max(g_state.quota[i].five_hour.pct, g_state.quota[i].seven_day.pct));
+    }
+  }
+  if (!en || maxp < 0) led_set(false, false, false);
+  else if (maxp >= crit) led_set(true, false, false);
+  else if (maxp >= warn) led_set(true, true, false);    // amber = R+G
+  else led_set(false, true, false);
+}
+
+void setup() {
+  Serial.begin(115200);
+  delay(50);
+  Serial.printf("\nAIQ-Dash fw %s, heap %u\n", FW_VERSION, ESP.getFreeHeap());
+
+  pinMode(LED_R, OUTPUT);
+  pinMode(LED_G, OUTPUT);
+  pinMode(LED_B, OUTPUT);
+  led_set(false, false, false);
+
+  state_init();
+  config_load();
+  auth_init();
+  display_init();
+  display_set_brightness(config_get().display.brightness);
+  ui_init();
+  net_start();
+  web_init();
+  Serial.printf("setup done, heap %u (max block %u)\n", ESP.getFreeHeap(), ESP.getMaxAllocHeap());
+}
+
+void loop() {
+  ui_loop();
+
+  static uint32_t reboot_at = 0;
+  if (g_state.req_reboot && !reboot_at) reboot_at = millis() + 1000;   // let the HTTP reply go out
+  if (reboot_at && (int32_t)(millis() - reboot_at) >= 0) {
+    Serial.println("rebooting");
+    Serial.flush();
+    ESP.restart();
+  }
+
+  static uint32_t t_1s = 0;
+  static int16_t last_bl = -1;
+  static uint32_t last_cfg_rev = 0;
+  uint32_t now = millis();
+  if (now - t_1s >= 1000 || g_state.rev_config != last_cfg_rev) {
+    t_1s = now;
+    last_cfg_rev = g_state.rev_config;
+    uint8_t b = target_brightness();
+    if (b != last_bl) {
+      display_set_brightness(b);
+      last_bl = b;
+    }
+    led_update();
+  }
+  delay(5);
+}

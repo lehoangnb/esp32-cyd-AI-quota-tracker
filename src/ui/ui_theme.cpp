@@ -1,0 +1,379 @@
+// Shared styles, widget helpers and formatters (W2).
+#include "ui_theme.h"
+#include "ui_internal.h"
+
+#include <Arduino.h>
+#include <time.h>
+#include <math.h>
+#include <string.h>
+
+static lv_style_t st_screen;
+static lv_style_t st_card;
+static lv_style_t st_arc_main;
+static lv_style_t st_arc_ind;
+static lv_style_t st_bar_main;
+static lv_style_t st_bar_ind;
+static lv_style_t st_badge;
+static bool s_styles_ready = false;
+
+void theme_init() {
+  if (s_styles_ready) return;
+  s_styles_ready = true;
+
+  lv_style_init(&st_screen);
+  lv_style_set_bg_color(&st_screen, C_BG);
+  lv_style_set_bg_grad_color(&st_screen, C_BG2);
+  lv_style_set_bg_grad_dir(&st_screen, LV_GRAD_DIR_VER);
+  lv_style_set_bg_opa(&st_screen, LV_OPA_COVER);
+  lv_style_set_text_color(&st_screen, C_TEXT);
+  lv_style_set_pad_all(&st_screen, 0);
+
+  lv_style_init(&st_card);
+  lv_style_set_bg_color(&st_card, C_CARD);
+  lv_style_set_bg_grad_color(&st_card, C_CARD2);
+  lv_style_set_bg_grad_dir(&st_card, LV_GRAD_DIR_VER);
+  lv_style_set_bg_opa(&st_card, LV_OPA_COVER);
+  lv_style_set_radius(&st_card, 12);
+  lv_style_set_border_width(&st_card, 1);
+  lv_style_set_border_color(&st_card, C_BORDER);
+  lv_style_set_border_opa(&st_card, LV_OPA_COVER);
+  lv_style_set_pad_all(&st_card, 0);
+  lv_style_set_shadow_width(&st_card, 0);
+
+  lv_style_init(&st_arc_main);
+  lv_style_set_arc_color(&st_arc_main, C_TRACK);
+  lv_style_set_arc_rounded(&st_arc_main, true);
+  lv_style_set_pad_all(&st_arc_main, 0);
+  lv_style_set_bg_opa(&st_arc_main, LV_OPA_TRANSP);
+  lv_style_set_border_width(&st_arc_main, 0);
+
+  lv_style_init(&st_arc_ind);
+  lv_style_set_arc_rounded(&st_arc_ind, true);
+  lv_style_set_pad_all(&st_arc_ind, 0);
+
+  lv_style_init(&st_bar_main);
+  lv_style_set_bg_color(&st_bar_main, C_TRACK);
+  lv_style_set_bg_opa(&st_bar_main, LV_OPA_COVER);
+  lv_style_set_radius(&st_bar_main, LV_RADIUS_CIRCLE);
+  lv_style_set_pad_all(&st_bar_main, 0);
+  lv_style_set_anim_time(&st_bar_main, 600);
+
+  lv_style_init(&st_bar_ind);
+  lv_style_set_radius(&st_bar_ind, LV_RADIUS_CIRCLE);
+  lv_style_set_bg_opa(&st_bar_ind, LV_OPA_COVER);
+
+  lv_style_init(&st_badge);
+  lv_style_set_radius(&st_badge, 6);
+  lv_style_set_bg_opa(&st_badge, LV_OPA_COVER);
+  lv_style_set_pad_hor(&st_badge, 6);
+  lv_style_set_pad_ver(&st_badge, 1);
+  lv_style_set_text_font(&st_badge, FONT_12);
+}
+
+static void make_static(lv_obj_t* o) {
+  lv_obj_clear_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_clear_flag(o, LV_OBJ_FLAG_CLICKABLE);
+}
+
+lv_obj_t* ui_screen_create() {
+  lv_obj_t* s = lv_obj_create(NULL);
+  lv_obj_add_style(s, &st_screen, 0);
+  lv_obj_clear_flag(s, LV_OBJ_FLAG_SCROLLABLE);
+  return s;
+}
+
+lv_obj_t* ui_card(lv_obj_t* parent, lv_coord_t x, lv_coord_t y, lv_coord_t w, lv_coord_t h) {
+  lv_obj_t* c = lv_obj_create(parent);
+  lv_obj_remove_style_all(c);
+  lv_obj_add_style(c, &st_card, 0);
+  lv_obj_set_pos(c, x, y);
+  lv_obj_set_size(c, w, h);
+  make_static(c);
+  return c;
+}
+
+lv_obj_t* ui_label(lv_obj_t* parent, const lv_font_t* font, lv_color_t color, const char* txt) {
+  lv_obj_t* l = lv_label_create(parent);
+  lv_obj_set_style_text_font(l, font, 0);
+  lv_obj_set_style_text_color(l, color, 0);
+  lv_label_set_text(l, txt ? txt : "");
+  return l;
+}
+
+lv_obj_t* ui_dot(lv_obj_t* parent, lv_coord_t size, lv_color_t color) {
+  lv_obj_t* d = lv_obj_create(parent);
+  lv_obj_remove_style_all(d);
+  lv_obj_set_size(d, size, size);
+  lv_obj_set_style_radius(d, LV_RADIUS_CIRCLE, 0);
+  lv_obj_set_style_bg_opa(d, LV_OPA_COVER, 0);
+  lv_obj_set_style_bg_color(d, color, 0);
+  make_static(d);
+  return d;
+}
+
+lv_obj_t* ui_deg(lv_obj_t* parent, lv_coord_t size, lv_coord_t border, lv_color_t color) {
+  lv_obj_t* d = lv_obj_create(parent);
+  lv_obj_remove_style_all(d);
+  lv_obj_set_size(d, size, size);
+  lv_obj_set_style_radius(d, LV_RADIUS_CIRCLE, 0);
+  lv_obj_set_style_border_width(d, border, 0);
+  lv_obj_set_style_border_color(d, color, 0);
+  lv_obj_set_style_border_opa(d, LV_OPA_COVER, 0);
+  make_static(d);
+  return d;
+}
+
+lv_obj_t* ui_badge(lv_obj_t* parent, lv_color_t color) {
+  lv_obj_t* b = lv_label_create(parent);
+  lv_obj_add_style(b, &st_badge, 0);
+  lv_obj_set_style_bg_color(b, ui_dim_color(color, 90), 0);
+  lv_obj_set_style_text_color(b, color, 0);
+  lv_label_set_text(b, "");
+  return b;
+}
+
+lv_obj_t* ui_arc(lv_obj_t* parent, lv_coord_t size, lv_coord_t width) {
+  lv_obj_t* a = lv_arc_create(parent);
+  lv_obj_remove_style_all(a);
+  lv_obj_add_style(a, &st_arc_main, LV_PART_MAIN);
+  lv_obj_add_style(a, &st_arc_ind, LV_PART_INDICATOR);
+  lv_obj_set_style_arc_width(a, width, LV_PART_MAIN);
+  lv_obj_set_style_arc_width(a, width, LV_PART_INDICATOR);
+  lv_obj_set_size(a, size, size);
+  lv_arc_set_rotation(a, 135);
+  lv_arc_set_bg_angles(a, 0, 270);
+  lv_arc_set_range(a, 0, 100);
+  lv_arc_set_value(a, 0);
+  lv_obj_set_style_arc_opa(a, LV_OPA_TRANSP, LV_PART_INDICATOR);
+  make_static(a);
+  return a;
+}
+
+static void arc_anim_cb(void* var, int32_t v) {
+  lv_arc_set_value((lv_obj_t*)var, (int16_t)v);
+}
+
+void ui_arc_set(lv_obj_t* arc, float pct, lv_color_t color, bool animate) {
+  if (!arc) return;
+  if (isnan(pct) || pct < 0) {
+    lv_anim_del(arc, arc_anim_cb);
+    lv_arc_set_value(arc, 0);
+    lv_obj_set_style_arc_opa(arc, LV_OPA_TRANSP, LV_PART_INDICATOR);
+    return;
+  }
+  int v = (int)lroundf(pct > 100 ? 100 : pct);
+  if (v < 1) v = 1;   // keep a visible dot at 0 %
+  lv_obj_set_style_arc_opa(arc, LV_OPA_COVER, LV_PART_INDICATOR);
+  lv_obj_set_style_arc_color(arc, color, LV_PART_INDICATOR);
+  int cur = lv_arc_get_value(arc);
+  if (!animate || cur == v) {
+    lv_anim_del(arc, arc_anim_cb);
+    lv_arc_set_value(arc, v);
+    return;
+  }
+  lv_anim_t a;
+  lv_anim_init(&a);
+  lv_anim_set_var(&a, arc);
+  lv_anim_set_exec_cb(&a, arc_anim_cb);
+  lv_anim_set_values(&a, cur, v);
+  lv_anim_set_time(&a, 300 + abs(v - cur) * 6);
+  lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+  lv_anim_start(&a);
+}
+
+lv_obj_t* ui_bar(lv_obj_t* parent, lv_coord_t w, lv_coord_t h) {
+  lv_obj_t* b = lv_bar_create(parent);
+  lv_obj_remove_style_all(b);
+  lv_obj_add_style(b, &st_bar_main, LV_PART_MAIN);
+  lv_obj_add_style(b, &st_bar_ind, LV_PART_INDICATOR);
+  lv_obj_set_size(b, w, h);
+  lv_bar_set_range(b, 0, 100);
+  make_static(b);
+  return b;
+}
+
+void ui_bar_set(lv_obj_t* bar, float pct, lv_color_t color) {
+  if (!bar) return;
+  if (isnan(pct) || pct < 0) {
+    lv_bar_set_value(bar, 0, LV_ANIM_OFF);
+    lv_obj_set_style_bg_opa(bar, LV_OPA_TRANSP, LV_PART_INDICATOR);
+    return;
+  }
+  lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, LV_PART_INDICATOR);
+  lv_obj_set_style_bg_color(bar, color, LV_PART_INDICATOR);
+  int v = (int)lroundf(pct > 100 ? 100 : pct);
+  lv_bar_set_value(bar, v < 2 ? 2 : v, LV_ANIM_ON);
+}
+
+lv_obj_t* ui_hline(lv_obj_t* parent, lv_coord_t x, lv_coord_t y, lv_coord_t w) {
+  lv_obj_t* l = lv_obj_create(parent);
+  lv_obj_remove_style_all(l);
+  lv_obj_set_pos(l, x, y);
+  lv_obj_set_size(l, w, 1);
+  lv_obj_set_style_bg_opa(l, LV_OPA_COVER, 0);
+  lv_obj_set_style_bg_color(l, C_BORDER, 0);
+  make_static(l);
+  return l;
+}
+
+void ui_set_text(lv_obj_t* label, const char* txt) {
+  if (!label) return;
+  const char* cur = lv_label_get_text(label);
+  if (cur && strcmp(cur, txt) == 0) return;
+  lv_label_set_text(label, txt);
+}
+
+void ui_set_color(lv_obj_t* label, lv_color_t c) {
+  if (!label) return;
+  if (lv_obj_get_style_text_color(label, 0).full == c.full) return;
+  lv_obj_set_style_text_color(label, c, 0);
+}
+
+lv_color_t ui_level_color(float pct, lv_color_t normal) {
+  if (isnan(pct) || pct < 0) return C_MUTED;
+  if (pct >= g_ui.cfg.crit) return C_CRIT;
+  if (pct >= g_ui.cfg.warn) return C_WARN;
+  return normal;
+}
+
+lv_color_t ui_dim_color(lv_color_t c, uint8_t keep) {
+  return lv_color_mix(c, C_CARD, keep);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Chart decorations
+void ui_chart_style_line(lv_obj_t* chart) {
+  lv_obj_set_style_bg_opa(chart, LV_OPA_TRANSP, 0);
+  lv_obj_set_style_border_width(chart, 0, 0);
+  lv_obj_set_style_pad_all(chart, 0, 0);
+  lv_obj_set_style_radius(chart, 0, 0);
+  lv_obj_set_style_line_color(chart, C_GRID, LV_PART_MAIN);
+  lv_obj_set_style_line_width(chart, 1, LV_PART_MAIN);
+  lv_obj_set_style_line_width(chart, 2, LV_PART_ITEMS);
+  lv_obj_set_style_size(chart, 0, LV_PART_INDICATOR);  // no point markers
+  make_static(chart);
+}
+
+static void chart_area_cb(lv_event_t* e) {
+  lv_obj_draw_part_dsc_t* dsc = lv_event_get_draw_part_dsc(e);
+  if (dsc->part != LV_PART_ITEMS || dsc->type != LV_CHART_DRAW_PART_LINE_AND_POINT) return;
+  if (!dsc->p1 || !dsc->p2 || !dsc->line_dsc) return;
+  lv_obj_t* obj = lv_event_get_target(e);
+
+  lv_draw_mask_line_param_t line_mask;
+  lv_draw_mask_line_points_init(&line_mask, dsc->p1->x, dsc->p1->y, dsc->p2->x, dsc->p2->y,
+                                LV_DRAW_MASK_LINE_SIDE_BOTTOM);
+  int16_t line_id = lv_draw_mask_add(&line_mask, NULL);
+
+  lv_draw_mask_fade_param_t fade_mask;
+  lv_draw_mask_fade_init(&fade_mask, &obj->coords, LV_OPA_COVER, obj->coords.y1, LV_OPA_TRANSP, obj->coords.y2);
+  int16_t fade_id = lv_draw_mask_add(&fade_mask, NULL);
+
+  lv_draw_rect_dsc_t r;
+  lv_draw_rect_dsc_init(&r);
+  r.bg_opa = LV_OPA_40;
+  r.bg_color = dsc->line_dsc->color;
+  lv_area_t a;
+  a.x1 = dsc->p1->x;
+  a.x2 = dsc->p2->x - 1;
+  a.y1 = LV_MIN(dsc->p1->y, dsc->p2->y);
+  a.y2 = obj->coords.y2;
+  if (a.x2 >= a.x1) lv_draw_rect(dsc->draw_ctx, &r, &a);
+
+  lv_draw_mask_free_param(&line_mask);
+  lv_draw_mask_free_param(&fade_mask);
+  lv_draw_mask_remove_id(line_id);
+  lv_draw_mask_remove_id(fade_id);
+}
+
+void ui_chart_enable_area(lv_obj_t* chart) {
+  lv_obj_add_event_cb(chart, chart_area_cb, LV_EVENT_DRAW_PART_BEGIN, NULL);
+}
+
+static void chart_threshold_cb(lv_event_t* e) {
+  lv_obj_draw_part_dsc_t* dsc = lv_event_get_draw_part_dsc(e);
+  if (dsc->part != LV_PART_MAIN || dsc->type != LV_CHART_DRAW_PART_DIV_LINE_INIT) return;
+  lv_obj_t* obj = lv_event_get_target(e);
+  const lv_area_t& c = obj->coords;
+  const lv_coord_t h = lv_area_get_height(&c) - 1;
+  lv_draw_line_dsc_t ld;
+  lv_draw_line_dsc_init(&ld);
+  ld.width = 1;
+  ld.dash_width = 4;
+  ld.dash_gap = 4;
+  ld.opa = LV_OPA_70;
+  const uint8_t lv[2] = {g_ui.cfg.warn, g_ui.cfg.crit};
+  for (int i = 0; i < 2; i++) {
+    if (lv[i] == 0 || lv[i] >= 100) continue;
+    ld.color = i == 0 ? C_WARN : C_CRIT;
+    lv_point_t p1, p2;
+    p1.x = c.x1;
+    p2.x = c.x2;
+    p1.y = p2.y = c.y1 + h - (lv_coord_t)((int32_t)h * lv[i] / 100);
+    lv_draw_line(dsc->draw_ctx, &ld, &p1, &p2);
+  }
+}
+
+void ui_chart_enable_thresholds(lv_obj_t* chart) {
+  lv_obj_add_event_cb(chart, chart_threshold_cb, LV_EVENT_DRAW_PART_BEGIN, NULL);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Time / formatting
+uint32_t ui_now() {
+  time_t t = time(nullptr);
+  return t > 1600000000 ? (uint32_t)t : 0;
+}
+
+void fmt_pct(char* b, size_t n, float pct) {
+  if (isnan(pct) || pct < 0) snprintf(b, n, "--");
+  else snprintf(b, n, "%d%%", (int)lroundf(pct > 999 ? 999 : pct));
+}
+
+void fmt_dur(char* b, size_t n, int32_t s) {
+  if (s < 60) { snprintf(b, n, "<1m"); return; }
+  int32_t m = s / 60, h = m / 60, d = h / 24;
+  if (d > 0) snprintf(b, n, "%ldd %ldh", (long)d, (long)(h % 24));
+  else if (h > 0) snprintf(b, n, "%ldh %02ldm", (long)h, (long)(m % 60));
+  else snprintf(b, n, "%ldm", (long)m);
+}
+
+void fmt_reset(char* b, size_t n, uint32_t reset) {
+  uint32_t now = ui_now();
+  if (!reset || !now) { snprintf(b, n, "--"); return; }
+  if (reset <= now) { snprintf(b, n, "now"); return; }
+  fmt_dur(b, n, (int32_t)(reset - now));
+}
+
+void fmt_ago(char* b, size_t n, uint32_t t) {
+  uint32_t now = ui_now();
+  if (!t) { snprintf(b, n, "never"); return; }
+  if (!now) { snprintf(b, n, "--"); return; }
+  int32_t d = (int32_t)(now - t);
+  if (d < 45) { snprintf(b, n, "just now"); return; }
+  char tmp[16];
+  fmt_dur(tmp, sizeof(tmp), d);
+  snprintf(b, n, "%s ago", tmp);
+}
+
+void fmt_temp(char* b, size_t n, float t) {
+  if (isnan(t)) snprintf(b, n, "--");
+  else snprintf(b, n, "%d", (int)lroundf(t));
+}
+
+void fmt_hhmm(char* b, size_t n, uint32_t t) {
+  if (!t) { snprintf(b, n, "--:--"); return; }
+  time_t tt = t;
+  struct tm tm;
+  localtime_r(&tt, &tm);
+  snprintf(b, n, "%02d:%02d", tm.tm_hour, tm.tm_min);
+}
+
+const char* fmt_wday(uint32_t t) {
+  static const char* const D[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+  if (!t) return "---";
+  time_t tt = t + 12 * 3600;   // daily timestamps are local midnight; noon avoids TZ edge cases
+  struct tm tm;
+  localtime_r(&tt, &tm);
+  return D[tm.tm_wday % 7];
+}

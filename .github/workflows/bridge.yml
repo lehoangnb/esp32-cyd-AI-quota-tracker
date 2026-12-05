@@ -1,0 +1,140 @@
+# Build + test the aiq-bridge Rust app (bridge/rust) on Windows, Linux and macOS.
+# Artifacts: aiq-bridge-windows-x64.exe, aiq-bridge-linux-x64 (headless), aiq-bridge-linux-x64-tray,
+#            aiq-bridge-linux-x64-musl (static, headless), aiq-bridge-macos-arm64, aiq-bridge-macos-x64,
+#            aiq-bridge-macos-universal (lipo of the two macOS builds).
+name: bridge
+
+on:
+  push:
+    paths: ["bridge/rust/**", ".github/workflows/bridge.yml"]
+  pull_request:
+    paths: ["bridge/rust/**", ".github/workflows/bridge.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash
+    working-directory: bridge/rust
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows-x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            artifact: aiq-bridge-windows-x64.exe
+            test: true
+          - name: linux-x64 (headless)
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            artifact: aiq-bridge-linux-x64
+            test: true
+          - name: linux-x64 (tray)
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            features: tray
+            apt: libgtk-3-dev libxdo-dev libayatana-appindicator3-dev
+            artifact: aiq-bridge-linux-x64-tray
+            test: true
+          - name: linux-x64-musl (static, headless)
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            apt: musl-tools
+            artifact: aiq-bridge-linux-x64-musl
+            test: true
+          - name: macos-arm64
+            os: macos-latest
+            target: aarch64-apple-darwin
+            artifact: aiq-bridge-macos-arm64
+            test: true
+          - name: macos-x64
+            os: macos-latest           # cross-compiled on the arm64 runner; tests run on arm64 above
+            target: x86_64-apple-darwin
+            artifact: aiq-bridge-macos-x64
+            test: false
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system packages
+        if: matrix.apt
+        run: sudo apt-get update && sudo apt-get install -y ${{ matrix.apt }}
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: bridge/rust
+          key: ${{ matrix.target }}-${{ matrix.features }}
+
+      - name: Feature flags
+        run: echo "FEATURES=${{ matrix.features && format('--features {0}', matrix.features) || '' }}" >> "$GITHUB_ENV"
+
+      - name: Clippy
+        run: cargo clippy --release --target ${{ matrix.target }} $FEATURES
+
+      - name: Test
+        if: matrix.test
+        run: cargo test --release --target ${{ matrix.target }} $FEATURES
+
+      - name: Build
+        run: cargo build --release --target ${{ matrix.target }} $FEATURES
+
+      - name: Smoke test (--version, --help)
+        if: matrix.test
+        run: |
+          bin=target/${{ matrix.target }}/release/aiq-bridge
+          [ -f "$bin.exe" ] && bin="$bin.exe"
+          "$bin" --version
+          "$bin" --help | head -5
+
+      - name: Stage artifact
+        run: |
+          mkdir -p dist
+          src=target/${{ matrix.target }}/release/aiq-bridge
+          [ -f "$src.exe" ] && src="$src.exe"
+          cp "$src" "dist/${{ matrix.artifact }}"
+          ls -l dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: bridge/rust/dist/${{ matrix.artifact }}
+          if-no-files-found: error
+
+  macos-universal:
+    needs: build
+    runs-on: macos-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: aiq-bridge-macos-*
+          merge-multiple: true
+          path: mac
+      - name: lipo
+        run: |
+          lipo -create -output aiq-bridge-macos-universal mac/aiq-bridge-macos-arm64 mac/aiq-bridge-macos-x64
+          chmod +x aiq-bridge-macos-universal
+          lipo -info aiq-bridge-macos-universal
+          ./aiq-bridge-macos-universal --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aiq-bridge-macos-universal
+          path: aiq-bridge-macos-universal
+          if-no-files-found: error
