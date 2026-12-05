@@ -301,6 +301,11 @@ input[type=range]::-moz-range-thumb{width:14px;height:14px;border-radius:50%;bac
 .info{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
 .info .st{padding:12px 14px}
 .info .st b{font-size:17px;margin-top:2px;word-break:break-all}
+.otabar{height:8px;margin:12px 0;border-radius:8px;background:var(--grid);overflow:hidden}
+.otabar i{display:block;height:100%;width:0;background:var(--pri);transition:width .3s}
+.otachg{margin-top:14px}
+.otachg summary{cursor:pointer;color:var(--mu);font-size:13px;margin-bottom:8px}
+#otaSetup,#otaMain,.otachg[open]{display:grid;gap:12px}
 .acts{display:grid;gap:10px}
 .acts .btn{justify-content:flex-start}
 

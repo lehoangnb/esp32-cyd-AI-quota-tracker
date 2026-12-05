@@ -16,6 +16,17 @@ pio device monitor
 WebUI (thư mục `web/`) được tự động nén gzip và nhúng vào firmware khi build (`tools/embed_web.py`).
 Xem trước WebUI không cần mạch: `python tools/mock_server.py` rồi mở http://127.0.0.1:8080.
 
+## Cập nhật OTA (qua WiFi)
+
+1. Lần đầu nạp bằng USB (`pio run -e cyd35r -t upload`) — bảng phân vùng OTA chỉ ghi được qua USB. Cấu hình trong NVS được giữ.
+2. WebUI → **Hệ thống** → *Cập nhật firmware* → tạo **mật khẩu OTA** (quên thì phải khôi phục cài đặt gốc).
+3. `pio run -e cyd35r`, rồi cũng ở mục đó: nhập mật khẩu, chọn `.pio/build/cyd35r/firmware.bin`, bấm *Tải lên & cập nhật*.
+   Hoặc dòng lệnh:
+   `curl -H "X-OTA-Password: <MẬT KHẨU>" -F "firmware=@.pio/build/cyd35r/firmware.bin" http://aiq.local/api/ota`
+
+Chọn đúng env (`cyd35r` / `cyd35c`). Firmware mới được xác nhận sau 30 s chạy ổn; nếu crash/reset trước đó,
+mạch tự quay về bản cũ. API dùng HTTP thường — chỉ cập nhật trong mạng tin cậy.
+
 ## Lần đầu sử dụng
 
 1. Mạch phát WiFi mở `AIQ-Setup-XXXX` → kết nối (hoặc quét QR trên màn hình) → mở http://192.168.4.1.

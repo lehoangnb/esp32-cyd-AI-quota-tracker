@@ -1,6 +1,7 @@
 // HTTP server (W1). ESPAsyncWebServer callbacks run on the AsyncTCP task (core 0): they only touch
 // AppState/config under state_lock() and never block; long work is delegated via request flags.
 #include "web_server.h"
+#include "ota.h"
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include <ESPAsyncWebServer.h>
@@ -242,6 +243,7 @@ static void h_reboot(AsyncWebServerRequest* req) {
 static void h_factory(AsyncWebServerRequest* req) {
   if (!check_key(req)) return;
   config_factory_reset();
+  ota_password_clear();
   g_state.req_reboot = true;
   send_ok(req);
 }
@@ -307,7 +309,7 @@ static bool serve_asset(AsyncWebServerRequest* req) {
     if (url != a.path) continue;
     AsyncWebServerResponse* res = req->beginResponse(200, a.mime, a.data, a.len);
     res->addHeader("Content-Encoding", "gzip");
-    res->addHeader("Cache-Control", url.endsWith(".html") ? "no-cache" : "max-age=3600");
+    res->addHeader("Cache-Control", "no-cache");   // assets change with every OTA update
     req->send(res);
     return true;
   }
@@ -363,6 +365,7 @@ void web_init() {
   s_server.on("/api/reboot", HTTP_POST, h_reboot);
   s_server.on("/api/factory-reset", HTTP_POST, h_factory);
   s_server.on("/api/wifi/scan", HTTP_GET, h_scan);
+  ota_register(s_server);
   s_server.onNotFound(h_not_found);
   s_server.begin();
   log_i("web server started");

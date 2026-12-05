@@ -80,6 +80,16 @@ const L = {
   fail: ['Thất bại: {0}', 'Failed: {0}'], browser: ['Trình duyệt này', 'This browser'], browser_key: ['Khóa API đã lưu', 'Saved API key'],
   browser_key_h: ['Gửi kèm header X-API-Key cho các thao tác ghi.', 'Sent as the X-API-Key header on write actions.'], save_key: ['Lưu khóa', 'Save key'], key_saved: ['Đã lưu khóa trong trình duyệt', 'Key saved in this browser'],
   lang: ['Ngôn ngữ', 'Language'],
+  ota_t: ['Cập nhật firmware (OTA)', 'Firmware update (OTA)'], ota_file: ['File firmware.bin', 'firmware.bin file'], ota_go: ['Tải lên & cập nhật', 'Upload & update'],
+  ota_h: ['Chọn .pio/build/<env>/firmware.bin đúng loại cảm ứng của mạch (cyd35r / cyd35c).', 'Pick .pio/build/<env>/firmware.bin matching your touch variant (cyd35r / cyd35c).'],
+  ota_nopass: ['Tạo mật khẩu OTA trước khi cập nhật. Quên mật khẩu thì phải khôi phục cài đặt gốc.', 'Create an OTA password before updating. A forgotten password needs a factory reset.'],
+  ota_pass: ['Mật khẩu OTA', 'OTA password'], ota_new: ['Mật khẩu mới (6–64 ký tự, không dấu, không khoảng trắng)', 'New password (6–64 characters, no spaces or accents)'], ota_new2: ['Nhập lại mật khẩu mới', 'Repeat new password'],
+  ota_create: ['Tạo mật khẩu', 'Create password'], ota_change: ['Đổi mật khẩu', 'Change password'], ota_saved: ['Đã lưu mật khẩu OTA', 'OTA password saved'],
+  ota_rule: ['Mật khẩu cần 6–64 ký tự, không dấu, không khoảng trắng', 'Password needs 6–64 characters, no spaces or accents'], ota_diff: ['Hai mật khẩu không khớp', 'Passwords do not match'], ota_need: ['Nhập mật khẩu OTA', 'Enter the OTA password'],
+  ota_wrong: ['Sai mật khẩu OTA', 'Wrong OTA password'], ota_lock: ['Sai quá nhiều lần, đợi 30 giây', 'Too many attempts, wait 30 seconds'],
+  ota_bad: ['Không phải firmware.bin hợp lệ (hoặc quá 1,9 MB)', 'Not a valid firmware.bin (or larger than 1.9 MB)'],
+  ota_c: ['Nạp "{0}" vào thiết bị? Không tắt nguồn trong khi cập nhật.', 'Flash "{0}" to the device? Do not power off during the update.'],
+  ota_up: ['Đang tải lên… {0}%', 'Uploading… {0}%'], ota_boot: ['Đã nạp xong, đang khởi động lại…', 'Flashed, rebooting…'], ota_lost: ['Chưa thấy thiết bị trở lại — hãy tải lại trang sau.', 'Device not back yet — reload the page later.'],
   wx0: ['Trời quang', 'Clear sky'], wx1: ['Ít mây', 'Mainly clear'], wx2: ['Mây rải rác', 'Partly cloudy'], wx3: ['Nhiều mây', 'Overcast'], wx45: ['Sương mù', 'Fog'],
   wx51: ['Mưa phùn', 'Drizzle'], wx56: ['Mưa phùn lạnh', 'Freezing drizzle'], wx61: ['Mưa', 'Rain'], wx65: ['Mưa to', 'Heavy rain'], wx66: ['Mưa băng', 'Freezing rain'],
   wx71: ['Tuyết', 'Snow'], wx80: ['Mưa rào', 'Rain showers'], wx85: ['Mưa tuyết', 'Snow showers'], wx95: ['Dông', 'Thunderstorm'], wx96: ['Dông kèm mưa đá', 'Thunderstorm, hail']
@@ -634,7 +644,7 @@ async function doReboot(skipConfirm) {
 }
 async function doFactory() {
   if (!await modal({ title: t('factory'), body: t('factory_c'), ok: t('factory'), danger: 1, input: { match: 'RESET', ph: 'RESET' } })) return;
-  try { await post('/api/factory-reset'); toast(t('factory_done')); } catch (e) { toast(t('fail', e.message), 1); }
+  try { await post('/api/factory-reset'); toast(t('factory_done')); otaSet = false; renderOta(); } catch (e) { toast(t('fail', e.message), 1); }
 }
 async function doRefresh() {
   const b = $('#refreshBtn'); busy(b, 1);
@@ -648,6 +658,100 @@ function copyCmd() {
   document.body.appendChild(ta); ta.select();
   try { document.execCommand('copy'); ok(); } catch (e) {}
   ta.remove();
+}
+
+/* ---------------- OTA ---------------- */
+const OTA_MAX = 0x1E0000, OTA_PW = /^[\x21-\x7e]{6,64}$/;
+let otaBusy = false, otaSet = null;   // otaSet: null until the device answered
+function renderOta() {
+  $('#otaSetup').hidden = otaSet !== false;
+  $('#otaMain').hidden = otaSet !== true;
+  $('#otaFile').disabled = $('#otaPass').disabled = otaBusy;
+  $('#otaBtn').disabled = otaBusy || !$('#otaFile').files.length;
+}
+async function loadOta() {
+  try { otaSet = !!(await get('/api/ota')).password_set; } catch (e) {}
+  renderOta();
+}
+// POST with OTA headers; errors carry the HTTP status and the device's message.
+async function otaPost(path, headers) {
+  const r = await fetch(path, { method: 'POST', headers, cache: 'no-store' });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) { const e = new Error(j.error || 'HTTP ' + r.status); e.status = r.status; throw e; }
+}
+function otaError(e) {
+  if (e.status === 429) return t('ota_lock');
+  if (e.message === 'wrong password') return t('ota_wrong');
+  return t('fail', e.message);
+}
+async function otaSetPassword(btn) {
+  const box = btn.closest('.otachg') || $('#otaSetup'), a = $('.otaNew', box), b = $('.otaNew2', box), changing = otaSet === true;
+  if (changing && !$('#otaPass').value) { $('#otaPass').focus(); return toast(t('ota_need'), 1); }
+  if (!OTA_PW.test(a.value)) return toast(t('ota_rule'), 1);
+  if (a.value !== b.value) return toast(t('ota_diff'), 1);
+  const headers = { 'X-OTA-New-Password': a.value };
+  if (changing) headers['X-OTA-Password'] = $('#otaPass').value;
+  if (getKey()) headers['X-API-Key'] = getKey();
+  busy(btn, 1);
+  try {
+    try { await otaPost('/api/ota/password', headers); }
+    catch (e) {
+      if (e.message !== 'invalid api key') throw e;
+      const v = await modal({ title: t('auth_t'), body: t('auth_b'), ok: t('ok'), input: { type: 'password', ph: 'API key' } });
+      if (!v) throw e;
+      LS.set('aiq_key', v); $('#lsKey').value = v; headers['X-API-Key'] = v;
+      await otaPost('/api/ota/password', headers);
+    }
+    $('#otaPass').value = a.value; a.value = b.value = '';
+    if (box.open) box.open = false;
+    toast(t('ota_saved'));
+  } catch (e) { toast(otaError(e), 1); }
+  busy(btn, 0);
+  await loadOta();
+}
+function otaSend(file, pw, onPct) {
+  return new Promise((ok, no) => {
+    const x = new XMLHttpRequest(), fd = new FormData();
+    fd.append('firmware', file, 'firmware.bin');
+    x.open('POST', '/api/ota');
+    x.setRequestHeader('X-OTA-Password', pw);
+    x.timeout = 180000;
+    x.upload.onprogress = e => { if (e.lengthComputable) onPct(Math.round(e.loaded / e.total * 100)); };
+    x.onload = () => {
+      let r = {}; try { r = JSON.parse(x.responseText); } catch (e) {}
+      if (x.status === 200 && r.ok) return ok();
+      const e = new Error(r.error || 'HTTP ' + x.status); e.status = x.status; no(e);
+    };
+    x.onerror = () => no(new Error('network'));
+    x.ontimeout = () => no(new Error('timeout'));
+    x.send(fd);
+  });
+}
+async function doOta() {
+  const file = $('#otaFile').files[0], pw = $('#otaPass').value;
+  if (!file) return;
+  if (!OTA_PW.test(pw)) { $('#otaPass').focus(); return toast(t(pw ? 'ota_wrong' : 'ota_need'), 1); }
+  const head = new Uint8Array(await file.slice(0, 1).arrayBuffer());
+  if (head[0] !== 0xE9 || file.size > OTA_MAX) return toast(t('ota_bad'), 1);
+  const bar = $('#otaBar'), msg = $('#otaMsg');
+  const pct = n => { bar.firstElementChild.style.width = n + '%'; msg.textContent = t('ota_up', n); };
+  try { await otaPost('/api/ota/check', { 'X-OTA-Password': pw }); }   // fail before uploading 1.6 MB
+  catch (e) { return toast(otaError(e), 1); }
+  if (!await modal({ title: t('ota_t'), body: t('ota_c', file.name), ok: t('ota_go') })) return;
+  otaBusy = true; renderOta(); bar.hidden = false; pct(0);
+  try {
+    await otaSend(file, pw, pct);
+    msg.textContent = t('ota_boot');
+    await sleep(8000);
+    for (let i = 0; i < 20; i++) {
+      try { await req('/api/status', { timeout: 3000 }); return location.reload(); } catch (e) { await sleep(2000); }
+    }
+    msg.textContent = t('ota_lost');
+  } catch (e) {
+    bar.hidden = true; msg.textContent = '';
+    toast(otaError(e), 1);
+  }
+  otaBusy = false; renderOta();
 }
 
 /* ---------------- data loading ---------------- */
@@ -738,11 +842,15 @@ function init() {
   $('#refreshBtn').onclick = doRefresh;
   $('#rebootBtn').onclick = () => doReboot(false);
   $('#factoryBtn').onclick = doFactory;
+  $('#otaFile').onchange = renderOta;
+  $('#otaBtn').onclick = doOta;
+  $$('.otaSet').forEach(b => { b.onclick = () => otaSetPassword(b); });
+  loadOta();
   $('#lsKeyBtn').onclick = () => { LS.set('aiq_key', $('#lsKey').value); renderBridge(); toast(t('key_saved')); };
 
   Promise.all([loadCfg(), loadStatus()]).then(() => { renderAll(); loadHist(); });
   let n = 0;
-  setInterval(() => { if (document.hidden) return; loadStatus(); if (++n % 6 === 0) loadHist(); }, 10000);
+  setInterval(() => { if (document.hidden || otaBusy) return; loadStatus(); if (++n % 6 === 0) loadHist(); }, 10000);
   setInterval(tick, 1000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) { loadStatus(); loadHist(); } });
 }

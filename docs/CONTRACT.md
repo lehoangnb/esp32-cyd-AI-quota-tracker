@@ -16,7 +16,7 @@ shared data structures and the REST/JSON API so parts built in parallel fit toge
 ## 2. Software stack
 
 - PlatformIO, `platform = espressif32@6.9.0`, `framework = arduino`, board `esp32dev`,
-  `board_build.partitions = huge_app.csv` (3 MB app, no OTA) — or `min_spiffs.csv` if OTA is added.
+  `board_build.partitions = min_spiffs.csv` (two 1.9 MB app slots for OTA).
 - Libraries (pin versions in platformio.ini):
   - `lovyan03/LovyanGFX@1.2.7` — display + touch driver.
   - `lvgl/lvgl@8.4.0` — UI (v8 API!). `lv_conf.h` lives in `include/`, built with
@@ -161,6 +161,17 @@ Optional auth: if config `api_key` is non-empty, `/api/push` and `POST /api/conf
   → `{"ok":true}`. Sets mode-independent data, `updated=now`, `ok = error==""`, appends history.
 - `POST /api/refresh` → triggers immediate refetch of weather + direct-mode providers.
 - `POST /api/reboot`, `POST /api/factory-reset`.
+- OTA, protected by its own password (not the API key); salted SHA-256 in NVS namespace `aiqota`,
+  cleared by factory reset. Headers are deliberately not in the CORS allow list.
+  - `GET /api/ota` → `{"password_set":bool}`
+  - `POST /api/ota/password` headers `X-OTA-New-Password` (6–64 printable ASCII, no spaces) and, when
+    changing, `X-OTA-Password`; first-time set needs `X-API-Key` if configured.
+  - `POST /api/ota/check` header `X-OTA-Password` → `{"ok":true}`
+  - `POST /api/ota` header `X-OTA-Password`, multipart/form-data with `firmware.bin` →
+    `{"ok":true,"reboot":true}`; 409 if an update is running, 400 for a bad image.
+  - Errors: 403 no password set, 401 wrong, 429 locked 30 s after 5 failures.
+  - The new image is confirmed after 30 s uptime (or a requested reboot); a crash/reset before that
+    rolls back to the previous slot.
 - `GET /api/wifi/scan` → `{"networks":[{"ssid":"..","rssi":-50,"secure":true}]}` (async scan; may return
   `{"scanning":true}` first — WebUI polls).
 

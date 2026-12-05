@@ -12,6 +12,7 @@ Serves ../web/ and fake /api/* endpoints shaped exactly like docs/CONTRACT.md §
 
 Setup-token test values: sk-ant-oat01-no-profile and sk-ant-oat01-expired
 simulate the firmware's scope and 401 errors on its next usage fetch.
+The OTA password starts unset (kept in RAM); mock-ota-123 is the value used for UI testing.
 """
 import argparse
 import copy
@@ -44,6 +45,7 @@ CONFIG = {
 }
 SECRETS = [("wifi", "pass"), ("api_key",), ("claude", "token"), ("codex", "token")]
 PUSHED = {}
+OTA = {"password": ""}
 SCAN = {"calls": 0}
 AP_MODE = False
 OPTS = {"pro": False}
@@ -216,7 +218,7 @@ class H(SimpleHTTPRequestHandler):
         now = time.time()
         if u.path == "/api/status":
             return self.send_json({
-                "device": {"name": CONFIG["device_name"], "fw": "1.0.0", "ip": "192.168.4.1" if AP_MODE else "192.168.1.50",
+                "device": {"name": CONFIG["device_name"], "fw": "1.1.0", "ip": "192.168.4.1" if AP_MODE else "192.168.1.50",
                            "rssi": -58, "ssid": "" if AP_MODE else CONFIG["wifi"]["ssid"], "uptime": int(now - BOOT), "heap": 118432, "time": int(now), "ap_mode": AP_MODE},
                 "weather": weather(now), "claude": quota("claude", now), "codex": quota("codex", now)})
         if u.path == "/api/history":
@@ -228,6 +230,8 @@ class H(SimpleHTTPRequestHandler):
             return self.send_json(masked(CONFIG))
         if u.path == "/api/auth/status":
             return self.send_json(auth_status())
+        if u.path == "/api/ota":
+            return self.send_json({"password_set": bool(OTA["password"])})
         if u.path == "/api/wifi/scan":
             SCAN["calls"] += 1
             if SCAN["calls"] % 3 != 0:
@@ -246,6 +250,21 @@ class H(SimpleHTTPRequestHandler):
         u = urlparse(self.path)
         if u.path.startswith("/api/") and not self.authed():
             return self.send_json({"ok": False, "error": "unauthorized"}, 401)
+        if u.path in ("/api/ota", "/api/ota/check", "/api/ota/password"):
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            given = self.headers.get("X-OTA-Password", "")
+            if OTA["password"] and given != OTA["password"]:
+                return self.send_json({"ok": False, "error": "wrong password"}, 401)
+            if u.path == "/api/ota/password":
+                if not OTA["password"] and not self.authed():
+                    return self.send_json({"ok": False, "error": "invalid api key"}, 401)
+                new = self.headers.get("X-OTA-New-Password", "")
+                if not 6 <= len(new) <= 64:
+                    return self.send_json({"ok": False, "error": "bad password"}, 400)
+                OTA["password"] = new
+            elif not OTA["password"]:
+                return self.send_json({"ok": False, "error": "set an OTA password first"}, 403)
+            return self.send_json({"ok": True})
         b = self.body()
         if b is None:
             return self.send_json({"ok": False, "error": "bad json"}, 400)
@@ -302,6 +321,7 @@ class H(SimpleHTTPRequestHandler):
         if u.path in ("/api/refresh", "/api/reboot", "/api/factory-reset"):
             if u.path == "/api/factory-reset":
                 CONFIG["api_key"] = ""
+                OTA["password"] = ""
                 with AUTH_LOCK:
                     for name in AUTH:
                         clear_auth(name)

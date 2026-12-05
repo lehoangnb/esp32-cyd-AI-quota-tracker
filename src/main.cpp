@@ -8,6 +8,7 @@
 #include "net/net.h"
 #include "net/auth.h"
 #include "web/web_server.h"
+#include "web/ota.h"
 
 // RGB status LED, active LOW
 #define LED_R 4
@@ -85,10 +86,13 @@ void loop() {
   static uint32_t reboot_at = 0;
   if (g_state.req_reboot && !reboot_at) reboot_at = millis() + 1000;   // let the HTTP reply go out
   if (reboot_at && (int32_t)(millis() - reboot_at) >= 0) {
+    ota_mark_valid();               // a requested reboot is not a crash: keep this image
     Serial.println("rebooting");
     Serial.flush();
     ESP.restart();
   }
+
+  if (millis() > 30000) ota_mark_valid();   // stayed up: confirm a freshly flashed image
 
   static uint32_t t_1s = 0;
   static int16_t last_bl = -1;

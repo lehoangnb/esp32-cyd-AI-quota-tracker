@@ -3,7 +3,7 @@
 #pragma once
 #include <Arduino.h>
 
-#define FW_VERSION "1.0.0"
+#define FW_VERSION "1.1.0"
 
 // ---------- Weather ----------
 #define WX_HOURLY_N 24
@@ -112,6 +112,10 @@ struct AppState {
   // Requests from web/UI to net task
   volatile bool req_refresh = false;
   volatile bool req_reboot = false;
+
+  // OTA upload in progress (set by web/ota.cpp): net task pauses, UI shows progress
+  volatile bool ota_active = false;
+  volatile uint8_t ota_pct = 0;
 };
 
 extern AppState g_state;

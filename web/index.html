@@ -178,6 +178,27 @@
     </div>
   </article>
   <article class="card">
+    <h3 data-i="ota_t"></h3>
+    <div id="otaSetup" hidden>
+      <p class="hint w" data-i="ota_nopass"></p>
+      <label class="f"><span data-i="ota_new"></span><input type="password" class="otaNew" maxlength="64" autocomplete="new-password"></label>
+      <label class="f"><span data-i="ota_new2"></span><input type="password" class="otaNew2" maxlength="64" autocomplete="new-password"></label>
+      <div class="row"><button class="btn pri otaSet" type="button" data-i="ota_create"></button></div>
+    </div>
+    <div id="otaMain" hidden>
+      <p class="hint" data-i="ota_h"></p>
+      <label class="f"><span data-i="ota_pass"></span><div class="row pw"><input type="password" id="otaPass" maxlength="64" autocomplete="current-password"><button type="button" class="eye" aria-label="show"><svg viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg></button></div></label>
+      <label class="f"><span data-i="ota_file"></span><input type="file" id="otaFile" accept=".bin"></label>
+      <div class="otabar" id="otaBar" hidden><i></i></div>
+      <div class="row"><button class="btn pri" id="otaBtn" type="button" disabled data-i="ota_go"></button><span class="muted" id="otaMsg"></span></div>
+      <details class="otachg"><summary data-i="ota_change"></summary>
+        <label class="f"><span data-i="ota_new"></span><input type="password" class="otaNew" maxlength="64" autocomplete="new-password"></label>
+        <label class="f"><span data-i="ota_new2"></span><input type="password" class="otaNew2" maxlength="64" autocomplete="new-password"></label>
+        <div class="row"><button class="btn sm otaSet" type="button" data-i="ota_change"></button></div>
+      </details>
+    </div>
+  </article>
+  <article class="card">
     <h3 data-i="browser"></h3>
     <label class="f"><span data-i="browser_key"></span><div class="row pw"><input type="password" id="lsKey" autocomplete="off"><button type="button" class="eye" aria-label="show"><svg viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg></button></div><small data-i="browser_key_h"></small></label>
     <div class="row"><button class="btn sm" id="lsKeyBtn" type="button" data-i="save_key"></button></div>

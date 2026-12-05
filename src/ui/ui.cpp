@@ -315,6 +315,36 @@ void update_topbar() {
     lv_obj_add_flag(s_alert, LV_OBJ_FLAG_HIDDEN);
   }
 }
+// Full-screen progress overlay while a firmware upload is running (also swallows touches).
+void update_ota() {
+  static lv_obj_t* box = nullptr;
+  static lv_obj_t* bar;
+  static lv_obj_t* pct;
+  if (!g_state.ota_active) {
+    if (box) { lv_obj_del(box); box = nullptr; }
+    return;
+  }
+  if (!box) {
+    box = lv_obj_create(lv_layer_top());
+    lv_obj_remove_style_all(box);
+    lv_obj_set_size(box, 480, 320);
+    lv_obj_set_style_bg_color(box, C_BG, 0);
+    lv_obj_set_style_bg_opa(box, LV_OPA_COVER, 0);
+    lv_obj_add_flag(box, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_clear_flag(box, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_align(ui_label(box, FONT_20, C_TEXT, "Updating firmware"), LV_ALIGN_CENTER, 0, -44);
+    bar = ui_bar(box, 320, 10);
+    lv_obj_align(bar, LV_ALIGN_CENTER, 0, 0);
+    pct = ui_label(box, FONT_14, C_DIM, "");
+    lv_obj_align(ui_label(box, FONT_12, C_MUTED, "Do not power off"), LV_ALIGN_CENTER, 0, 66);
+  }
+  const uint8_t p = g_state.ota_pct;
+  char b[8];
+  snprintf(b, sizeof(b), "%u%%", p);
+  ui_set_text(pct, b);
+  lv_obj_align(pct, LV_ALIGN_CENTER, 0, 30);
+  ui_bar_set(bar, p, C_WEATHER);
+}
 }  // namespace
 
 // ---------------------------------------------------------------------------------------------
@@ -407,5 +437,6 @@ void ui_loop() {
     else s_last_nav_ms = now;
   }
 
+  update_ota();
   lv_timer_handler();
 }

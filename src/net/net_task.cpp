@@ -115,6 +115,7 @@ static void net_task(void*) {
 
   for (;;) {
     wifi_loop();
+    if (g_state.ota_active) { vTaskDelay(pdMS_TO_TICKS(50)); continue; }   // leave heap/radio to OTA
     uint32_t ms = millis();
 
     uint32_t rc;
