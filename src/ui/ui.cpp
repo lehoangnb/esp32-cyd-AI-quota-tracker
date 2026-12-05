@@ -427,6 +427,55 @@ void update_ota() {
   lv_obj_align(pct, LV_ALIGN_CENTER, 0, 30);
   ui_bar_set(bar, p, C_WEATHER);
 }
+#if defined(AIQ_PERF_DRAW) && AIQ_PERF_DRAW
+// Per-widget-kind draw profiler (-DAIQ_PERF_DRAW=1; adds 2 event callbacks per object, so it
+// needs a bigger LV_MEM_SIZE than the normal build): time from DRAW_MAIN_BEGIN to DRAW_MAIN_END of each object
+// (its own background/border/arc/text, children excluded), summed per kind, printed once a second.
+enum { PK_SCREEN, PK_GRAD, PK_OBJ, PK_LABEL, PK_ARC, PK_BAR, PK_CHART, PK_OTHER, PK_N };
+const char* const PK_NAME[PK_N] = {"screen", "card", "obj", "label", "arc", "bar", "chart", "other"};
+uint32_t s_pk_us[PK_N], s_pk_n[PK_N], s_pk_t0;
+
+uint8_t perf_kind(lv_obj_t* o) {
+  if (!lv_obj_get_parent(o)) return PK_SCREEN;
+  if (lv_obj_check_type(o, &lv_label_class)) return PK_LABEL;
+  if (lv_obj_check_type(o, &lv_arc_class)) return PK_ARC;
+  if (lv_obj_check_type(o, &lv_bar_class)) return PK_BAR;
+  if (lv_obj_check_type(o, &lv_chart_class)) return PK_CHART;
+  if (lv_obj_check_type(o, &lv_obj_class))
+    return lv_obj_get_style_radius(o, 0) == 12 ? PK_GRAD : PK_OBJ;
+  return PK_OTHER;
+}
+
+void perf_draw_begin(lv_event_t*) { s_pk_t0 = micros(); }
+void perf_draw_end(lv_event_t* e) {
+  const uint8_t k = perf_kind(lv_event_get_target(e));
+  s_pk_us[k] += micros() - s_pk_t0;
+  s_pk_n[k]++;
+}
+
+void perf_attach(lv_obj_t* o) {
+  lv_obj_add_event_cb(o, perf_draw_begin, LV_EVENT_DRAW_MAIN_BEGIN, NULL);
+  lv_obj_add_event_cb(o, perf_draw_end, LV_EVENT_DRAW_MAIN_END, NULL);
+  for (uint32_t i = 0; i < lv_obj_get_child_cnt(o); i++) perf_attach(lv_obj_get_child(o, i));
+}
+
+void perf_report() {
+  static uint32_t t0 = 0;
+  const uint32_t now = millis();
+  if (now - t0 < 1000) return;
+  t0 = now;
+  uint32_t total = 0;
+  for (int k = 0; k < PK_N; k++) total += s_pk_us[k];
+  if (total < 2000) { memset(s_pk_us, 0, sizeof(s_pk_us)); memset(s_pk_n, 0, sizeof(s_pk_n)); return; }
+  char line[200];
+  int n = snprintf(line, sizeof(line), "[draw] page=%u", s_page);
+  for (int k = 0; k < PK_N; k++)
+    if (s_pk_n[k]) n += snprintf(line + n, sizeof(line) - n, " %s=%ums/%u", PK_NAME[k], s_pk_us[k] / 1000, s_pk_n[k]);
+  Serial.println(line);
+  memset(s_pk_us, 0, sizeof(s_pk_us));
+  memset(s_pk_n, 0, sizeof(s_pk_n));
+}
+#endif
 }  // namespace
 
 // ---------------------------------------------------------------------------------------------
@@ -449,15 +498,30 @@ void ui_goto(uint8_t id, int dir, bool force) {
   const bool first = !s_have_page;
   s_have_page = true;
   page_update(DIRTY_ALL);
+#if defined(AIQ_PERF_DRAW) && AIQ_PERF_DRAW
+  perf_attach(scr);
+  if (first) perf_attach(lv_layer_top());
+#endif
 
+  bool hw_slide = false;
   if (first || force) {
+    display_slide_abort();
     lv_scr_load_anim(scr, LV_SCR_LOAD_ANIM_NONE, 0, 0, true);   // instant, deletes old screen
   } else {
-    lv_scr_load_anim(scr, dir >= 0 ? LV_SCR_LOAD_ANIM_MOVE_LEFT : LV_SCR_LOAD_ANIM_MOVE_RIGHT, 260, 0, true);
-    s_nav_lock_until = now + 300;
+    // Hardware-scroll slide: load instantly (old screen deleted now), the panel scrolls the old
+    // pixels out while LVGL renders only the incoming strips. Fallback: LVGL's full-redraw slide.
+    lv_scr_load_anim(scr, LV_SCR_LOAD_ANIM_NONE, 0, 0, true);
+    hw_slide = true;
   }
   s_last_nav_ms = now;
   update_dots();
+  if (hw_slide) {
+    if (display_slide_begin(dir)) {
+      s_nav_lock_until = now + display_slide_ms() + 40;
+    } else {
+      s_nav_lock_until = now;   // instant switch already happened
+    }
+  }
 }
 
 void ui_init() {
@@ -472,7 +536,7 @@ void ui_init() {
   s_last_poll_ms = s_last_tick_ms = s_last_hist_ms = millis();
 }
 
-void ui_loop() {
+uint32_t ui_loop() {
   const uint32_t now = millis();
   uint32_t dirty = 0;
 
@@ -530,6 +594,18 @@ void ui_loop() {
     else s_last_nav_ms = now;
   }
 
+#if defined(AIQ_PERF_DRAW) && AIQ_PERF_DRAW
+  perf_report();
+#endif
+#if defined(AIQ_PERF_BENCH) && AIQ_PERF_BENCH
+  // Benchmark: slide to the next page every 2.5 s so full-screen redraws show up in the perf log.
+  static uint32_t s_bench_ms = 0;
+  if (!s_pages_pending && now - s_bench_ms >= 2500) {
+    s_bench_ms = now;
+    ui_goto(next_page(s_page, +1, false), +1);
+  }
+#endif
+
   update_ota();
-  lv_timer_handler();
+  return lv_timer_handler();
 }
