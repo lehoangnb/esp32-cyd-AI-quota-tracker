@@ -6,8 +6,11 @@
 #include <LovyanGFX.hpp>
 
 // ---- Panel tuning (override via build_flags if colors/orientation look wrong) ----
+// 80 MHz works because SCLK/MOSI/MISO/CS are the HSPI IOMUX pins (14/13/12/15): halves the
+// full-frame transfer (480x320x2 B: ~61 ms @40 MHz -> ~31 ms). If the panel shows noise/garbage,
+// build with -DLCD_SPI_FREQ_WRITE=40000000.
 #ifndef LCD_SPI_FREQ_WRITE
-#define LCD_SPI_FREQ_WRITE 40000000
+#define LCD_SPI_FREQ_WRITE 80000000
 #endif
 #ifndef LCD_SPI_FREQ_READ
 #define LCD_SPI_FREQ_READ 16000000

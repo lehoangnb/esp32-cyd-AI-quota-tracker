@@ -10,3 +10,10 @@ bool    display_touch_is_resistive();
 // NVS (namespace "aiqtouch", key "cal"). Caller must invalidate the LVGL screen afterwards.
 bool    display_touch_calibrate();
 void    display_touch_clear_calibration();
+
+// Page slide via the panel's hardware scroll (see display.cpp). Call right after loading the new
+// screen instantly; dir +1 = new page enters from the right. Returns false if unavailable (caller
+// should fall back to an LVGL screen-load animation).
+bool     display_slide_begin(int dir);
+uint32_t display_slide_ms();
+void     display_slide_abort();

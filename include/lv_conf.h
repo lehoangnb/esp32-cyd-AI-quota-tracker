@@ -3,7 +3,7 @@
  * Owner: W2 (display/UI). Included via -DLV_CONF_INCLUDE_SIMPLE -I include.
  *
  * Memory budget (internal DRAM only, no PSRAM):
- *  - LV_MEM_SIZE 48 KB (static .bss pool, TLSF allocator). The UI builds ONLY the visible page
+ *  - LV_MEM_SIZE 32 KB (static .bss pool, TLSF allocator). The UI builds ONLY the visible page
  *    (pages are created on navigation and the previous one is auto-deleted after the slide
  *    animation), so at peak two pages (~60 + ~45 objects) plus the persistent top bar/dots
  *    (~14 objects) live at once: ~120 objects * ~120 B incl. local styles ~= 15-18 KB, label
@@ -28,14 +28,14 @@
  * to LovyanGFX as lgfx::swap565_t so pushImageDMA streams it with zero conversion. */
 #define LV_COLOR_16_SWAP 1
 #define LV_COLOR_SCREEN_TRANSP 0
-#define LV_COLOR_MIX_ROUND_OFS 128
+#define LV_COLOR_MIX_ROUND_OFS 0   /* 0 = fast 32-bit RGB565 lv_color_mix (all AA text/arcs/corners); 128 forces per-channel math */
 #define LV_COLOR_CHROMA_KEY lv_color_hex(0x00ff00)
 
 /*=========================
    MEMORY SETTINGS
  *=========================*/
 #define LV_MEM_CUSTOM 0
-#define LV_MEM_SIZE (48U * 1024U)
+#define LV_MEM_SIZE (32U * 1024U)   /* measured real peak ~19.5 KB (incl. TLSF overhead); hw-scroll slides keep one page alive */
 #define LV_MEM_ADR 0
 #define LV_MEM_BUF_MAX_NUM 16
 #define LV_MEMCPY_MEMSET_STD 1
@@ -43,7 +43,7 @@
 /*====================
    HAL SETTINGS
  *====================*/
-#define LV_DISP_DEF_REFR_PERIOD 20      /* ms, ~50 fps cap; SPI@40 MHz really gives ~15-25 fps full-screen */
+#define LV_DISP_DEF_REFR_PERIOD 15      /* ms, ~66 fps cap; full-screen redraws are render/SPI bound well below it */
 #define LV_INDEV_DEF_READ_PERIOD 20     /* ms */
 
 #define LV_TICK_CUSTOM 1
@@ -90,8 +90,8 @@
 #define LV_USE_ASSERT_STYLE         0
 #define LV_USE_ASSERT_MEM_INTEGRITY 0
 #define LV_USE_ASSERT_OBJ           0
-#define LV_ASSERT_HANDLER_INCLUDE <stdint.h>
-#define LV_ASSERT_HANDLER while(1);
+#define LV_ASSERT_HANDLER_INCLUDE <stdlib.h>
+#define LV_ASSERT_HANDLER abort();   /* panic + backtrace + reboot instead of a silent hang */
 
 #define LV_USE_PERF_MONITOR 0
 #define LV_USE_MEM_MONITOR 0
@@ -113,7 +113,12 @@
 #define LV_ATTRIBUTE_MEM_ALIGN
 #define LV_ATTRIBUTE_LARGE_CONST
 #define LV_ATTRIBUTE_LARGE_RAM_ARRAY
-#define LV_ATTRIBUTE_FAST_MEM           /* IRAM is scarce on ESP32 with WiFi+TLS; keep in flash */
+/* Hot blend/fill/mask loops in IRAM: no flash-cache misses while WiFi/TLS thrash the cache.
+ * IRAM is a separate region on ESP32 (not 8-bit heap), so this costs mbedTLS nothing. */
+#if !defined(__ASSEMBLER__)
+#include <esp_attr.h>
+#endif
+#define LV_ATTRIBUTE_FAST_MEM IRAM_ATTR
 #define LV_ATTRIBUTE_DMA
 #define LV_EXPORT_CONST_INT(int_value) struct _silence_gcc_warning
 #define LV_USE_LARGE_COORD 0

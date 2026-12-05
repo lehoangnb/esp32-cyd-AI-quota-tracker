@@ -21,18 +21,13 @@ void theme_init() {
   s_styles_ready = true;
 
   lv_style_init(&st_screen);
-  lv_style_set_bg_color(&st_screen, C_BG);
-  lv_style_set_bg_grad_color(&st_screen, C_BG2);
-  lv_style_set_bg_grad_dir(&st_screen, LV_GRAD_DIR_VER);
+  lv_style_set_bg_color(&st_screen, C_BG);   // C_BG -> C_BG2 gradient: see screen_draw_cb
   lv_style_set_bg_opa(&st_screen, LV_OPA_COVER);
   lv_style_set_text_color(&st_screen, C_TEXT);
   lv_style_set_pad_all(&st_screen, 0);
 
   lv_style_init(&st_card);
-  lv_style_set_bg_color(&st_card, C_CARD);
-  lv_style_set_bg_grad_color(&st_card, C_CARD2);
-  lv_style_set_bg_grad_dir(&st_card, LV_GRAD_DIR_VER);
-  lv_style_set_bg_opa(&st_card, LV_OPA_COVER);
+  lv_style_set_bg_opa(&st_card, LV_OPA_TRANSP);  // C_CARD -> C_CARD2 gradient: see card_draw_cb
   lv_style_set_radius(&st_card, 12);
   lv_style_set_border_width(&st_card, 1);
   lv_style_set_border_color(&st_card, C_BORDER);
@@ -75,10 +70,73 @@ static void make_static(lv_obj_t* o) {
   lv_obj_clear_flag(o, LV_OBJ_FLAG_CLICKABLE);
 }
 
+// Vertical 2-stop gradient drawn as runs of solid rows.
+// LVGL's own gradient (with LV_GRAD_CACHE_DEF_SIZE 0; its cache is keyed by a stack address,
+// so it cannot be enabled safely) recomputes the whole colour map on every draw call, i.e. once
+// per 10-line band per object, then blends row by row. In RGB565 these dark gradients are only
+// a handful of distinct colours, so each run of equal rows becomes one fast solid fill. Row
+// colours come from lv_gradient_calculate, so the result is pixel-identical to LVGL's.
+static void draw_vgrad(lv_draw_ctx_t* ctx, const lv_area_t* coords, lv_coord_t radius, lv_color_t top,
+                       lv_color_t bottom, const lv_color_t* skip) {
+  lv_area_t clip;
+  if (!_lv_area_intersect(&clip, coords, ctx->clip_area)) return;
+  lv_grad_dsc_t g;
+  lv_memset_00(&g, sizeof(g));
+  g.dir = LV_GRAD_DIR_VER;
+  g.stops_count = 2;
+  g.stops[0].color = top;
+  g.stops[0].frac = 0;
+  g.stops[1].color = bottom;
+  g.stops[1].frac = 255;
+  const lv_coord_t h = lv_area_get_height(coords);
+
+  lv_draw_rect_dsc_t d;
+  lv_draw_rect_dsc_init(&d);
+  d.radius = radius;
+  d.bg_opa = LV_OPA_COVER;
+
+  const lv_area_t* saved = ctx->clip_area;
+  lv_coord_t y = clip.y1;
+  lv_color_t c = lv_gradient_calculate(&g, h, y - coords->y1);
+  while (y <= clip.y2) {
+    lv_coord_t y2 = y;
+    lv_color_t next = c;
+    while (y2 < clip.y2) {
+      next = lv_gradient_calculate(&g, h, y2 + 1 - coords->y1);
+      if (next.full != c.full) break;
+      y2++;
+    }
+    if (!skip || c.full != skip->full) {
+      lv_area_t run = {clip.x1, y, clip.x2, y2};
+      ctx->clip_area = &run;
+      d.bg_color = c;
+      lv_draw_rect(ctx, &d, coords);
+    }
+    y = y2 + 1;
+    c = next;
+  }
+  ctx->clip_area = saved;
+}
+
+// Screen: the class already filled solid C_BG; paint only the rows that differ.
+static void screen_draw_cb(lv_event_t* e) {
+  lv_obj_t* o = lv_event_get_target(e);
+  const lv_color_t bg = C_BG;
+  draw_vgrad(lv_event_get_draw_ctx(e), &o->coords, 0, C_BG, C_BG2, &bg);
+}
+
+// Card: transparent bg in the style, gradient painted before the class draws the border on top
+// (same order as LVGL's bg-then-border).
+static void card_draw_cb(lv_event_t* e) {
+  lv_obj_t* o = lv_event_get_target(e);
+  draw_vgrad(lv_event_get_draw_ctx(e), &o->coords, lv_obj_get_style_radius(o, 0), C_CARD, C_CARD2, nullptr);
+}
+
 lv_obj_t* ui_screen_create() {
   lv_obj_t* s = lv_obj_create(NULL);
   lv_obj_add_style(s, &st_screen, 0);
   lv_obj_clear_flag(s, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_add_event_cb(s, screen_draw_cb, LV_EVENT_DRAW_MAIN, NULL);
   return s;
 }
 
@@ -86,6 +144,7 @@ lv_obj_t* ui_card(lv_obj_t* parent, lv_coord_t x, lv_coord_t y, lv_coord_t w, lv
   lv_obj_t* c = lv_obj_create(parent);
   lv_obj_remove_style_all(c);
   lv_obj_add_style(c, &st_card, 0);
+  lv_obj_add_event_cb(c, card_draw_cb, LV_EVENT_DRAW_MAIN_BEGIN, NULL);
   lv_obj_set_pos(c, x, y);
   lv_obj_set_size(c, w, h);
   make_static(c);
@@ -254,36 +313,44 @@ void ui_chart_style_line(lv_obj_t* chart) {
   make_static(chart);
 }
 
+// Translucent area under each line segment, fading out towards the chart bottom.
+// Blended straight into the draw buffer column by column: the previous version drew a rect per
+// segment through a line mask + fade mask, i.e. a mask evaluation and a blend call for every row
+// of every few-pixel-wide segment in every 10-line band (~2 ms per band per chart).
 static void chart_area_cb(lv_event_t* e) {
   lv_obj_draw_part_dsc_t* dsc = lv_event_get_draw_part_dsc(e);
   if (dsc->part != LV_PART_ITEMS || dsc->type != LV_CHART_DRAW_PART_LINE_AND_POINT) return;
   if (!dsc->p1 || !dsc->p2 || !dsc->line_dsc) return;
   lv_obj_t* obj = lv_event_get_target(e);
+  lv_draw_ctx_t* ctx = dsc->draw_ctx;
+  const lv_area_t& oc = obj->coords;
+  const lv_point_t p1 = *dsc->p1, p2 = *dsc->p2;
+  const int32_t dx = p2.x - p1.x, dy = p2.y - p1.y, fh = oc.y2 - oc.y1;
+  if (dx <= 0 || fh <= 0) return;
 
-  lv_draw_mask_line_param_t line_mask;
-  lv_draw_mask_line_points_init(&line_mask, dsc->p1->x, dsc->p1->y, dsc->p2->x, dsc->p2->y,
-                                LV_DRAW_MASK_LINE_SIDE_BOTTOM);
-  int16_t line_id = lv_draw_mask_add(&line_mask, NULL);
+  lv_area_t seg, clip;
+  seg.x1 = p1.x;
+  seg.x2 = p2.x - 1;   // next segment owns p2.x
+  seg.y1 = LV_MIN(p1.y, p2.y);
+  seg.y2 = oc.y2;
+  if (!_lv_area_intersect(&clip, &seg, ctx->clip_area)) return;
 
-  lv_draw_mask_fade_param_t fade_mask;
-  lv_draw_mask_fade_init(&fade_mask, &obj->coords, LV_OPA_COVER, obj->coords.y1, LV_OPA_TRANSP, obj->coords.y2);
-  int16_t fade_id = lv_draw_mask_add(&fade_mask, NULL);
-
-  lv_draw_rect_dsc_t r;
-  lv_draw_rect_dsc_init(&r);
-  r.bg_opa = LV_OPA_40;
-  r.bg_color = dsc->line_dsc->color;
-  lv_area_t a;
-  a.x1 = dsc->p1->x;
-  a.x2 = dsc->p2->x - 1;
-  a.y1 = LV_MIN(dsc->p1->y, dsc->p2->y);
-  a.y2 = obj->coords.y2;
-  if (a.x2 >= a.x1) lv_draw_rect(dsc->draw_ctx, &r, &a);
-
-  lv_draw_mask_free_param(&line_mask);
-  lv_draw_mask_free_param(&fade_mask);
-  lv_draw_mask_remove_id(line_id);
-  lv_draw_mask_remove_id(fade_id);
+  const lv_color_t col = dsc->line_dsc->color;
+  lv_color_t* buf = (lv_color_t*)ctx->buf;
+  const lv_area_t* ba = ctx->buf_area;
+  const int32_t stride = lv_area_get_width(ba);
+  // opacity in 8.8 fixed point: LV_OPA_40 at the chart top, 0 at the bottom
+  const int32_t step = ((int32_t)LV_OPA_40 << 8) / fh;
+  for (int32_t x = clip.x1; x <= clip.x2; x++) {
+    int32_t y = p1.y + dy * (x - p1.x) / dx;
+    if (y < clip.y1) y = clip.y1;
+    int32_t opa = ((int32_t)LV_OPA_40 * (oc.y2 - y) << 8) / fh;
+    lv_color_t* px = buf + (y - ba->y1) * stride + (x - ba->x1);
+    for (; y <= clip.y2; y++, px += stride, opa -= step) {
+      if (opa < (LV_OPA_MIN << 8)) break;
+      *px = lv_color_mix(col, *px, (lv_opa_t)(opa >> 8));
+    }
+  }
 }
 
 void ui_chart_enable_area(lv_obj_t* chart) {

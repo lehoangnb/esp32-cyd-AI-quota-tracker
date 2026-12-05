@@ -82,7 +82,7 @@ void setup() {
 }
 
 void loop() {
-  ui_loop();
+  const uint32_t lv_idle = ui_loop();
 
   static uint32_t reboot_at = 0;
   bool reboot_requested; uint32_t config_rev;
@@ -111,5 +111,7 @@ void loop() {
     }
     led_update();
   }
-  delay(5);
+  // Sleep only until LVGL's next timer (refresh/anim/indev) is due: a fixed delay(5) added up to
+  // 5 ms of dead time to every animation frame. Always yield >= 1 tick for the idle task/WDT.
+  delay(lv_idle < 1 ? 1 : lv_idle > 5 ? 5 : lv_idle);
 }
