@@ -3,13 +3,17 @@
 #pragma once
 #include <Arduino.h>
 #include <ArduinoJson.h>
+#include "app_state.h"
 
 enum ProvMode : uint8_t { MODE_PUSH, MODE_DIRECT, MODE_DEVICE };
 inline const char* prov_mode_name(ProvMode mode) {
   return mode == MODE_DEVICE ? "device" : mode == MODE_DIRECT ? "direct" : "push";
 }
 
-struct ProviderCfg {
+struct AccountCfg {
+  char id[ACC_ID_LEN] = "";
+  Provider provider = PROV_CLAUDE;
+  char label[ACC_LABEL_LEN] = "";
   bool    enabled = true;
   ProvMode mode = MODE_PUSH;
   String  token;                   // direct-mode bearer token
@@ -27,6 +31,8 @@ struct DisplayCfg {
   uint16_t rotate_sec = 15;
   bool    flip = false;            // rotate 180°
   String  theme = "dark";
+  bool acc_slide = true;
+  uint16_t acc_slide_sec = 6;
 };
 
 struct AppConfig {
@@ -41,8 +47,13 @@ struct AppConfig {
   float   lat = 21.0285f;
   float   lon = 105.8542f;
   uint16_t weather_interval_min = 15;
-  ProviderCfg claude;
-  ProviderCfg codex;
+  AccountCfg accounts[MAX_ACCOUNTS];
+  uint8_t account_n = 2;
+  AppConfig() {
+    strlcpy(accounts[0].id,"claude",ACC_ID_LEN);
+    strlcpy(accounts[1].id,"codex",ACC_ID_LEN);
+    accounts[1].provider = PROV_CODEX;
+  }
   DisplayCfg display;
   uint8_t warn_pct = 75;
   uint8_t crit_pct = 90;
@@ -50,12 +61,14 @@ struct AppConfig {
 };
 
 // Access. config_get() returns a reference valid for the program lifetime; read fields under
-// state_lock() if another task may be saving concurrently (saves are rare; UI may read directly).
+// state_lock() if another task may be saving concurrently (including UI snapshots).
 void              config_load();                       // NVS -> g_config (defaults if absent)
 bool              config_save();                       // g_config -> NVS
 const AppConfig&  config_get();
 void              config_to_json(JsonDocument& doc, bool mask_secrets);
 // Merge partial JSON into config. "********" keeps existing secret. Returns true if wifi changed
-// (reboot needed). Bumps g_state.rev_config.
-bool              config_merge_json(JsonVariantConst in);
+// (reboot needed). Rejection fills error with no changes. Bumps g_state.rev_config on success.
+bool              config_merge_json(JsonVariantConst in, String* error = nullptr);
+// Caller holds state_lock(); used by auth endpoints without replacing the list.
+void              config_device_mode(int slot);
 void              config_factory_reset();

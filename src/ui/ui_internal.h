@@ -47,7 +47,8 @@ struct UiCfg {
 struct UiSnapshot {
   WeatherData wx;
   QuotaData   quota[PROV_COUNT];
-  AuthInfo    auth[PROV_COUNT];
+  AuthInfoLite auth[PROV_COUNT];
+  struct { int8_t slot=-1; char user_code[32]=""; char verification_uri[96]=""; } login; // slot maps to Provider
   UiHist      hist[PROV_COUNT];
   SysInfo     sys;
   UiCfg       cfg;

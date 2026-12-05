@@ -1,13 +1,6 @@
 // net_task (W1): the only task doing network I/O. Pinned to core 0 (LVGL owns core 1).
 //
-// Schedule (one HTTPS request at a time, sequential):
-//   weather  every config.weather_interval_min
-//   claude   every config.claude.interval_min  (only enabled + mode "direct" + token set)
-//   codex    every config.codex.interval_min   (only enabled + mode "direct" + token set)
-// Failures back off exponentially: 30 s, 60 s, 120 s ... capped at the job's interval.
-// g_state.req_refresh (set by web/UI) makes every job due immediately and clears backoff.
-// Config changes (rev_config) that affect a job make it due immediately; TZ changes re-apply NTP.
-// History: once per 5-min slot (needs NTP time) sample enabled providers with data < 15 min old.
+// Weather and per-account jobs run sequentially, with bounded exponential backoff.
 #include "net.h"
 #include "wifi_mgr.h"
 #include "fetchers.h"
@@ -28,7 +21,7 @@ uint32_t net_now() {
   return t > (time_t)EPOCH_VALID ? (uint32_t)t : 0;
 }
 
-enum JobId : uint8_t { JOB_WEATHER, JOB_CLAUDE, JOB_CODEX, JOB_N };
+enum JobId : uint8_t { JOB_WEATHER, JOB_ACC0, JOB_N = JOB_ACC0 + MAX_ACCOUNTS };
 
 struct Job {
   uint32_t next_ms = 0;     // millis() when due
@@ -50,8 +43,8 @@ static void apply_tz(const String& tz, bool ntp) {
 // Snapshot config relevant to scheduling; mark jobs whose config changed as due now.
 static void refresh_jobs(uint32_t now_ms) {
   String sig[JOB_N];
-  bool active[JOB_N];
-  uint32_t iv[JOB_N];
+  bool active[JOB_N] = {};
+  uint32_t iv[JOB_N] = {};
   String tz;
   {
     StateGuard g;
@@ -60,28 +53,24 @@ static void refresh_jobs(uint32_t now_ms) {
     sig[JOB_WEATHER] = String(c.lat, 4) + "," + String(c.lon, 4) + (c.imperial ? "I" : "M");
     active[JOB_WEATHER] = true;
     iv[JOB_WEATHER] = (uint32_t)c.weather_interval_min * 60000UL;
-    const ProviderCfg* pc[2] = {&c.claude, &c.codex};
-    for (int i = 0; i < 2; i++) {
-      const ProviderCfg& p = *pc[i];
-      active[JOB_CLAUDE + i] = p.enabled && ((p.mode == MODE_DIRECT && p.token.length() > 0) ||
-          (p.mode == MODE_DEVICE && g_state.auth[i].state == AUTH_S_OK));
-      iv[JOB_CLAUDE + i] = (uint32_t)p.interval_min * 60000UL;
-      // cheap signature: token length + tail + account id
-      sig[JOB_CLAUDE + i] = String(p.enabled) + String((int)p.mode) + String(p.token.length()) +
-                            p.token.substring(p.token.length() > 8 ? p.token.length() - 8 : 0) + p.account_id;
-    }
-    // provider status hints when nothing will fetch
-    for (int i = 0; i < 2; i++) {
-      const ProviderCfg& p = *pc[i];
-      QuotaData& q = g_state.quota[i];
-      const char* hint = nullptr;
-      if (p.enabled && p.mode == MODE_DIRECT && p.token.isEmpty()) hint = "no token";
-      else if (p.enabled && p.mode == MODE_PUSH && q.updated == 0) hint = "waiting for bridge";
-      else if (p.enabled && p.mode == MODE_DEVICE && (g_state.auth[i].state == AUTH_S_NONE || g_state.auth[i].state == AUTH_S_ERROR)) hint = "Login in WebUI";
-      if (hint && strcmp(q.error, hint) != 0) {
-        strlcpy(q.error, hint, sizeof(q.error));
-        q.ok = false;
-        g_state.rev_quota[i]++;
+    static uint32_t seen_accounts=~0u;
+    bool list_changed=seen_accounts!=g_state.rev_accounts;
+    seen_accounts=g_state.rev_accounts;
+    if(list_changed) for(int i=JOB_ACC0;i<JOB_N;++i) { s_jobs[i].next_ms=now_ms; s_jobs[i].fails=0; }
+    for(int i=0;i<c.account_n;++i) {
+      const AccountCfg& p=c.accounts[i];
+      active[JOB_ACC0+i]=p.enabled && ((p.mode==MODE_DIRECT && p.token.length()) ||
+        (p.mode==MODE_DEVICE && g_state.acc[i].auth.state==AUTH_S_OK));
+      iv[JOB_ACC0+i]=(uint32_t)p.interval_min*60000UL;
+      sig[JOB_ACC0+i]=String(p.id)+":"+String(p.enabled)+String((int)p.mode)+String(p.token.length())+
+        p.token.substring(p.token.length()>8?p.token.length()-8:0)+p.account_id+String(auth_generation(i));
+      QuotaData& q=g_state.acc[i].quota;
+      const char* hint=nullptr;
+      if(p.enabled && p.mode==MODE_DIRECT && p.token.isEmpty()) hint="no token";
+      else if(p.enabled && p.mode==MODE_PUSH && !q.updated) hint="waiting for bridge";
+      else if(p.enabled && p.mode==MODE_DEVICE && (g_state.acc[i].auth.state==AUTH_S_NONE || g_state.acc[i].auth.state==AUTH_S_ERROR)) hint="Login in WebUI";
+      if(hint && strcmp(q.error,hint)) {
+        strlcpy(q.error,hint,sizeof(q.error)); q.ok=false; ++g_state.acc[i].rev;
       }
     }
   }
@@ -97,12 +86,8 @@ static void refresh_jobs(uint32_t now_ms) {
 }
 
 static bool run_job(int i) {
-  switch (i) {
-    case JOB_WEATHER: return weather_fetch();
-    case JOB_CLAUDE:  return claude_fetch();
-    case JOB_CODEX:   return codex_fetch();
-  }
-  return false;
+  if(i==JOB_WEATHER) return weather_fetch();
+  return account_fetch(i-JOB_ACC0);
 }
 
 static void net_task(void*) {
@@ -115,7 +100,9 @@ static void net_task(void*) {
 
   for (;;) {
     wifi_loop();
-    if (g_state.ota_active) { vTaskDelay(pdMS_TO_TICKS(50)); continue; }   // leave heap/radio to OTA
+    bool ota_active;
+    { StateGuard g; ota_active=g_state.ota_active; }
+    if (ota_active) { vTaskDelay(pdMS_TO_TICKS(50)); continue; }   // leave heap/radio to OTA
     uint32_t ms = millis();
 
     uint32_t rc;
@@ -123,13 +110,13 @@ static void net_task(void*) {
     if (rc != seen_cfg) { seen_cfg = rc; refresh_jobs(ms); }
 
     bool up = wifi_sta_ok();
-    // Auth commands (including offline erase/store) are serviced only here. TLS stays sequential.
+    // Only this task services queued OAuth HTTP commands; TLS stays sequential.
     auth_tick(up);
-    static uint32_t auth_rev[PROV_COUNT] = {~0u, ~0u};
+    static uint32_t auth_rev[MAX_ACCOUNTS] = {};
     bool auth_changed = false;
     { StateGuard g;
-      for (int i=0; i<PROV_COUNT; ++i) if (auth_rev[i] != g_state.rev_quota[i]) {
-        auth_rev[i] = g_state.rev_quota[i]; auth_changed = true;
+      for (int i=0; i<MAX_ACCOUNTS; ++i) if (auth_rev[i] != g_state.acc[i].rev) {
+        auth_rev[i] = g_state.acc[i].rev; auth_changed = true;
       }
     }
     if (auth_changed) refresh_jobs(millis());
@@ -151,8 +138,9 @@ static void net_task(void*) {
 
     // give SNTP up to 10 s after (re)connect so fetched data gets a real epoch timestamp
     if (up && (now || ms - up_since > 10000)) {
-      if (g_state.req_refresh) {
-        g_state.req_refresh = false;
+      bool refresh;
+      { StateGuard g; refresh=g_state.req_refresh; g_state.req_refresh=false; }
+      if (refresh) {
         for (Job& j : s_jobs) { j.next_ms = ms; j.fails = 0; }
       }
       // run at most one due job per iteration so wifi_loop/DNS keep being serviced

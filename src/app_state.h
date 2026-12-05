@@ -3,7 +3,11 @@
 #pragma once
 #include <Arduino.h>
 
-#define FW_VERSION "1.1.0"
+#define FW_VERSION "1.2.0"
+
+#define MAX_ACCOUNTS 6
+#define ACC_ID_LEN 13
+#define ACC_LABEL_LEN 17
 
 // ---------- Weather ----------
 #define WX_HOURLY_N 24
@@ -58,7 +62,9 @@ struct QuotaData {
 #define HIST_N 288
 #define HIST_INTERVAL_S 300
 
-struct HistPoint { uint32_t t; int8_t p5; int8_t p7; };   // pct rounded, -1 = unknown
+// RAM only (never persisted): omit two padding bytes per sample on a no-PSRAM ESP32.
+struct __attribute__((packed)) HistPoint { uint32_t t; int8_t p5; int8_t p7; };
+static_assert(sizeof(HistPoint)==6,"history sample must remain compact");   // pct rounded, -1 = unknown
 
 struct HistoryRing {
   HistPoint pts[HIST_N] = {};
@@ -85,27 +91,37 @@ enum Provider : uint8_t { PROV_CLAUDE = 0, PROV_CODEX = 1, PROV_COUNT = 2 };
 enum AuthState : uint8_t { AUTH_S_NONE, AUTH_S_PENDING, AUTH_S_OK, AUTH_S_REFRESHING, AUTH_S_ERROR };
 enum AuthMethod : uint8_t { AUTH_METHOD_NONE, AUTH_OAUTH, AUTH_SETUP_TOKEN, AUTH_DEVICE_CODE };
 // Public login information only. Secrets and pending requests live in net/auth.cpp.
-struct AuthInfo {
+struct AuthInfoLite {
   AuthState state = AUTH_S_NONE;
   AuthMethod method = AUTH_METHOD_NONE;
   uint32_t expires = 0;
-  uint32_t code_expires = 0;
   char error[48] = "";
+};
+
+struct PendingLogin {
+  int8_t slot = -1;
+  uint32_t code_expires = 0;
   char authorize_url[768] = "";
   char user_code[32] = "";
   char verification_uri[96] = "";
 };
 
+struct AccountState {
+  QuotaData quota;
+  HistoryRing history;
+  AuthInfoLite auth;
+  uint32_t rev = 0;
+};
+
 struct AppState {
   WeatherData weather;
-  QuotaData   quota[PROV_COUNT];
-  HistoryRing history[PROV_COUNT];
+  AccountState acc[MAX_ACCOUNTS];
+  PendingLogin login;
+  uint32_t rev_accounts = 0;
   SysInfo     sys;
-  AuthInfo    auth[PROV_COUNT];
 
   // Revision counters: bump after modifying a section (under lock). UI redraws on change.
   uint32_t rev_weather = 0;
-  uint32_t rev_quota[PROV_COUNT] = {0, 0};
   uint32_t rev_sys = 0;
   uint32_t rev_config = 0;       // bumped when config changes (UI re-reads brightness, theme, ...)
 
@@ -126,3 +142,8 @@ void state_unlock();
 
 // RAII helper
 struct StateGuard { StateGuard() { state_lock(); } ~StateGuard() { state_unlock(); } };
+
+// Callers hold state_lock(); -1 means absent.
+int account_find(const char* id);
+int account_first(Provider p);
+inline const char* provider_name(Provider p) { return p == PROV_CLAUDE ? "claude" : "codex"; }

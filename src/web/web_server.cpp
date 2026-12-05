@@ -20,12 +20,13 @@
 #endif
 
 static AsyncWebServer s_server(80);
-static const size_t MAX_BODY = 8192;
+static const size_t MAX_BODY = 57344;
 
 // ---------------- helpers ----------------
 
 static void send_json(AsyncWebServerRequest* req, int code, const JsonDocument& doc) {
-  AsyncResponseStream* res = req->beginResponseStream("application/json", 1024);
+  if(doc.overflowed()) { req->send(503,"application/json","{\"error\":\"out of memory\"}"); return; }
+  AsyncResponseStream* res = req->beginResponseStream("application/json", measureJson(doc));
   res->setCode(code);
   res->addHeader("Cache-Control", "no-store");
   serializeJson(doc, *res);
@@ -72,7 +73,7 @@ static bool parse_body(AsyncWebServerRequest* req, JsonDocument& doc) {
     send_err(req, req->contentLength() > MAX_BODY ? 413 : 400, "missing or too large body");
     return false;
   }
-  DeserializationError e = deserializeJson(doc, (const char*)req->_tempObject);
+  DeserializationError e = deserializeJson(doc, (char*)req->_tempObject);
   if (e || !doc.is<JsonObject>()) {
     send_err(req, 400, e ? e.c_str() : "expected JSON object");
     return false;
@@ -87,11 +88,14 @@ static void put_num1(JsonObject o, const char* k, float v) {   // NaN -> null, e
   else o[k] = r1(v);
 }
 
-static void quota_to_json(JsonObject o, const QuotaData& q, const ProviderCfg& c, Provider p) {
+static void quota_to_json(JsonObject o, const QuotaData& q, const AccountCfg& c, int slot) {
+  o["id"] = c.id;
+  o["provider"] = provider_name(c.provider);
+  o["label"] = c.label;
   o["enabled"] = c.enabled;
   o["mode"] = prov_mode_name(c.mode);
   o["interval_min"] = c.interval_min;
-  AuthState as = g_state.auth[p].state;
+  AuthState as = g_state.acc[slot].auth.state;
   o["auth"] = as == AUTH_S_REFRESHING ? "ok" : auth_state_name(as);
   o["ok"] = q.ok;
   o["updated"] = q.updated;
@@ -117,6 +121,7 @@ static void quota_to_json(JsonObject o, const QuotaData& q, const ProviderCfg& c
 // ---------------- handlers ----------------
 
 static void h_status(AsyncWebServerRequest* req) {
+  StateGuard guard; // serialize borrowed state strings before releasing the snapshot lock
   JsonDocument d;
   {
     StateGuard g;
@@ -172,26 +177,33 @@ static void h_status(AsyncWebServerRequest* req) {
     JsonObject al = d["alerts"].to<JsonObject>();
     al["warn_pct"] = c.warn_pct;
     al["crit_pct"] = c.crit_pct;
-    quota_to_json(d["claude"].to<JsonObject>(), g_state.quota[PROV_CLAUDE], c.claude, PROV_CLAUDE);
-    quota_to_json(d["codex"].to<JsonObject>(), g_state.quota[PROV_CODEX], c.codex, PROV_CODEX);
+    // ArduinoJson 7 grows its document on demand; all arrays are bounded (six accounts).
+    JsonArray accounts=d["accounts"].to<JsonArray>();
+    for(int i=0;i<c.account_n;++i) {
+      JsonObject o=accounts.add<JsonObject>();
+      quota_to_json(o,g_state.acc[i].quota,c.accounts[i],i);
+      if(account_first(c.accounts[i].provider)==i) d[provider_name(c.accounts[i].provider)].set(o);
+    }
   }
   send_json(req, 200, d);
 }
 
 static void h_history(AsyncWebServerRequest* req) {
-  Provider p;
-  String prov = req->hasParam("provider") ? req->getParam("provider")->value() : String("claude");
-  if (prov == "claude") p = PROV_CLAUDE;
-  else if (prov == "codex") p = PROV_CODEX;
-  else { send_err(req, 400, "provider must be claude|codex"); return; }
-
-  // Copy the ring under the lock (2.3 KB), then format without holding it.
+  // Copy the ring under the lock (1.7 KB), then format without holding it.
   HistPoint* pts = (HistPoint*)malloc(sizeof(HistPoint) * HIST_N);
   if (!pts) { send_err(req, 503, "out of memory"); return; }
   uint16_t n;
   {
     StateGuard g;
-    const HistoryRing& h = g_state.history[p];
+    int slot;
+    if(req->hasParam("account")) slot=account_find(req->getParam("account")->value().c_str());
+    else {
+      String prov=req->hasParam("provider")?req->getParam("provider")->value():"claude";
+      if(prov!="claude" && prov!="codex") { free(pts); send_err(req,400,"provider must be claude|codex"); return; }
+      slot=account_first(prov=="claude"?PROV_CLAUDE:PROV_CODEX);
+    }
+    if(slot<0) { free(pts); send_err(req,404,"unknown account"); return; }
+    const HistoryRing& h = g_state.acc[slot].history;
     n = h.count;
     for (uint16_t i = 0; i < n; i++) pts[i] = h.at(i);
   }
@@ -207,6 +219,7 @@ static void h_history(AsyncWebServerRequest* req) {
 
 static void h_config_get(AsyncWebServerRequest* req) {
   if (!web_auth_require(req)) return;
+  StateGuard guard;
   JsonDocument d;
   config_to_json(d, true);
   send_json(req, 200, d);
@@ -216,7 +229,10 @@ static void h_config_post(AsyncWebServerRequest* req) {
   if (!web_auth_require(req)) return;
   JsonDocument in;
   if (!parse_body(req, in)) return;
-  bool reboot = config_merge_json(in.as<JsonVariantConst>());
+  StateGuard guard;
+  String error;
+  bool reboot = config_merge_json(in.as<JsonVariantConst>(), &error);
+  if(error.length()) { send_err(req,400,error.c_str()); return; }
   bool saved = config_save();
   JsonDocument d;
   d["ok"] = saved;
@@ -230,19 +246,19 @@ static void h_push(AsyncWebServerRequest* req) {
   JsonDocument in;
   if (!parse_body(req, in)) return;
   char err[64];
-  if (!net_apply_push(in.as<JsonVariantConst>(), err, sizeof(err))) { send_err(req, 400, err); return; }
+  if (!net_apply_push(in.as<JsonVariantConst>(), err, sizeof(err))) { send_err(req, !strcmp(err,"unknown account")?404:400, err); return; }
   send_ok(req);
 }
 
 static void h_refresh(AsyncWebServerRequest* req) {
   if (!web_auth_require(req)) return;
-  g_state.req_refresh = true;
+  { StateGuard g; g_state.req_refresh = true; }
   send_ok(req);
 }
 
 static void h_reboot(AsyncWebServerRequest* req) {
   if (!web_auth_require(req)) return;
-  g_state.req_reboot = true;      // main loop restarts ~1 s later so this response gets out
+  { StateGuard g; g_state.req_reboot = true; }      // main loop restarts ~1 s later so this response gets out
   send_ok(req);
 }
 
@@ -250,7 +266,7 @@ static void h_factory(AsyncWebServerRequest* req) {
   if (!web_auth_require(req)) return;
   config_factory_reset();
   web_auth_reset();
-  g_state.req_reboot = true;
+  { StateGuard g; g_state.req_reboot = true; }
   send_ok(req);
 }
 
@@ -263,47 +279,58 @@ static void h_scan(AsyncWebServerRequest* req) {
 
 static void h_auth_status(AsyncWebServerRequest* req) {
   if (!web_auth_require(req)) return;
+  StateGuard guard;
   JsonDocument d; auth_status_json(d); send_json(req, 200, d);
 }
 
-// Starts select device mode explicitly, so these endpoints also work before a config save.
-static bool auth_device_mode(AsyncWebServerRequest* req, Provider p) {
-  JsonDocument d; d[p == PROV_CLAUDE ? "claude" : "codex"]["mode"] = "device";
-  config_merge_json(d.as<JsonVariantConst>());
-  if (config_save()) return true;
-  send_err(req, 500, "config save failed"); return false;
-}
-static void h_auth_codex_start(AsyncWebServerRequest* req) {
-  if (!web_auth_require(req) || !auth_device_mode(req, PROV_CODEX)) return;
-  auth_start_codex(); send_ok(req);
-}
-static void h_auth_claude_start(AsyncWebServerRequest* req) {
-  if (!web_auth_require(req) || !auth_device_mode(req, PROV_CLAUDE)) return;
-  String url;
-  if (!auth_start_claude(url)) { send_err(req, 500, "PKCE failed"); return; }
-  JsonDocument d; d["ok"] = true; d["authorize_url"] = url; send_json(req, 200, d);
-}
-static void h_auth_claude_finish(AsyncWebServerRequest* req) {
-  if (!web_auth_require(req)) return;
-  JsonDocument d; if (!parse_body(req, d)) return;
-  if (!d["code"].is<const char*>() || strlen(d["code"].as<const char*>()) > 2200) {
-    send_err(req, 400, "invalid code"); return;
+// Resolve aliases and execute all local mutations under one lock so a concurrent config POST
+// cannot replace a resolved slot. These handlers never perform HTTP.
+static void h_auth_action(AsyncWebServerRequest* req) {
+  if(!web_auth_require(req)) return;
+  String path=req->url(), action=path.substring(path.lastIndexOf('/')+1);
+  if(action=="cancel") { auth_cancel(); send_ok(req); return; }
+  StateGuard g;
+  int slot=-1;
+  if(path.startsWith("/api/auth/claude/")) slot=account_first(PROV_CLAUDE);
+  else if(path.startsWith("/api/auth/codex/")) slot=account_first(PROV_CODEX);
+  else {
+    if(!req->hasParam("account")) { send_err(req,400,"account required"); return; }
+    slot=account_find(req->getParam("account")->value().c_str());
   }
-  String error;
-  if (!auth_finish_claude(d["code"].as<String>(), error)) { send_err(req, 400, error.c_str()); return; }
+  if(slot<0) { send_err(req,404,"unknown account"); return; }
+  Provider p=config_get().accounts[slot].provider;
+  if(action=="logout") { auth_logout(slot); send_ok(req); return; }
+  if(action=="start" || action=="token") {
+    if(g_state.login.slot>=0 && (action=="start" || g_state.login.slot!=slot)) {
+      send_err(req,409,"another login is in progress"); return;
+    }
+  }
+  if(action=="start") {
+    String url;
+    bool ok=p==PROV_CLAUDE?auth_start_claude(slot,url):auth_start_codex(slot);
+    if(!ok) { send_err(req,500,"login start failed"); return; }
+    config_device_mode(slot);
+    if(!config_save()) { auth_cancel(); send_err(req,500,"config save failed"); return; }
+    JsonDocument d; d["ok"]=true;
+    if(p==PROV_CLAUDE) d["authorize_url"]=url;
+    send_json(req,200,d); return;
+  }
+  if(p!=PROV_CLAUDE) { send_err(req,400,"Claude account required"); return; }
+  JsonDocument d; if(!parse_body(req,d)) return;
+  if(action=="finish") {
+    if(!d["code"].is<const char*>() || strlen(d["code"].as<const char*>())>2200) {
+      send_err(req,400,"invalid code"); return;
+    }
+    String error;
+    if(!auth_finish_claude(slot,d["code"].as<String>(),error)) { send_err(req,400,error.c_str()); return; }
+  } else if(action=="token") {
+    if(!d["token"].is<const char*>() || !auth_setup_claude(slot,d["token"].as<String>())) {
+      send_err(req,400,"invalid setup token or auth save failed"); return;
+    }
+    config_device_mode(slot);
+    if(!config_save()) { send_err(req,500,"config save failed"); return; }
+  } else { send_err(req,404,"not found"); return; }
   send_ok(req);
-}
-static void h_auth_claude_token(AsyncWebServerRequest* req) {
-  if (!web_auth_require(req)) return;
-  JsonDocument d; if (!parse_body(req, d)) return;
-  if (!d["token"].is<const char*>()) { send_err(req, 400, "invalid setup token"); return; }
-  if (!auth_device_mode(req, PROV_CLAUDE)) return;
-  if (!auth_setup_claude(d["token"].as<String>())) { send_err(req, 400, "invalid setup token"); return; }
-  send_ok(req);
-}
-static void h_auth_logout(AsyncWebServerRequest* req, Provider p) {
-  if (!web_auth_require(req)) return;
-  auth_logout(p); send_ok(req);
 }
 
 // ---------------- static assets / captive portal ----------------
@@ -359,12 +386,10 @@ void web_init() {
 
   s_server.on("/api/status", HTTP_GET, h_status);
   s_server.on("/api/auth/status", HTTP_GET, h_auth_status);
-  s_server.on("/api/auth/codex/start", HTTP_POST, h_auth_codex_start);
-  s_server.on("/api/auth/claude/start", HTTP_POST, h_auth_claude_start);
-  s_server.on("/api/auth/claude/finish", HTTP_POST, h_auth_claude_finish, nullptr, on_body);
-  s_server.on("/api/auth/claude/token", HTTP_POST, h_auth_claude_token, nullptr, on_body);
-  s_server.on("/api/auth/claude/logout", HTTP_POST, [](AsyncWebServerRequest* r) { h_auth_logout(r, PROV_CLAUDE); });
-  s_server.on("/api/auth/codex/logout", HTTP_POST, [](AsyncWebServerRequest* r) { h_auth_logout(r, PROV_CODEX); });
+  for(const char* route : {"/api/auth/start", "/api/auth/finish", "/api/auth/token", "/api/auth/logout", "/api/auth/cancel",
+      "/api/auth/codex/start", "/api/auth/claude/start", "/api/auth/claude/finish", "/api/auth/claude/token",
+      "/api/auth/claude/logout", "/api/auth/codex/logout"})
+    s_server.on(route,HTTP_POST,h_auth_action,nullptr,on_body);
   s_server.on("/api/history", HTTP_GET, h_history);
   s_server.on("/api/config", HTTP_GET, h_config_get);
   s_server.on("/api/config", HTTP_POST, h_config_post, nullptr, on_body);

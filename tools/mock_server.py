@@ -8,7 +8,8 @@ Serves ../web/ and fake /api/* endpoints shaped exactly like docs/CONTRACT.md §
 --api-key  require X-API-Key on POST /api/push and first password setup (like the device)
 --ap       pretend the device is in setup (open access point) mode
 --claude-pro  Claude without extra[] windows (Pro plan)
---device-mode  start both providers with device login and no session
+--device-mode  start all accounts with device login and no session
+--accounts N   serve 0..6 accounts (default 2; alternating Claude/Codex)
 
 Setup-token test values: sk-ant-oat01-no-profile and sk-ant-oat01-expired
 simulate the firmware's scope and 401 errors on its next usage fetch.
@@ -18,6 +19,7 @@ import argparse
 import copy
 import json
 import math
+import re
 import os
 import secrets
 import time
@@ -38,13 +40,24 @@ CONFIG = {
     "units": "metric",
     "location": {"city": "Hanoi", "lat": 21.0285, "lon": 105.8542},
     "weather_interval_min": 15,
-    "claude": {"enabled": True, "mode": "push", "token": "", "interval_min": 5},
-    "codex": {"enabled": True, "mode": "push", "token": "", "account_id": "", "interval_min": 5},
+    "accounts": [
+        {"id": "claude", "provider": "claude", "label": "", "enabled": True, "mode": "push", "token": "", "interval_min": 5},
+        {"id": "codex", "provider": "codex", "label": "", "enabled": True, "mode": "push", "token": "", "account_id": "", "interval_min": 5}],
     "display": {"brightness": 80, "auto_dim": True, "night_brightness": 15, "night_start": 23, "night_end": 6,
-                "rotate_screens": True, "rotate_sec": 15, "theme": "dark", "flip": False},
+                "rotate_screens": True, "rotate_sec": 15, "theme": "dark", "flip": False, "acc_slide": True, "acc_slide_sec": 6},
     "alerts": {"warn_pct": 75, "crit_pct": 90, "led": True},
 }
-SECRETS = [("wifi", "pass"), ("api_key",), ("claude", "token"), ("codex", "token")]
+DEFAULT_CONFIG = copy.deepcopy(CONFIG)
+SECRETS = [("wifi", "pass"), ("api_key",)]
+PENDING = None
+
+
+def account(name):
+    return next((a for a in CONFIG["accounts"] if a["id"] == name), None)
+
+
+def first(provider):
+    return next((a["id"] for a in CONFIG["accounts"] if a["provider"] == provider), None)
 PUSHED = {}
 LOGIN = {"password": "", "sessions": set()}
 PUBLIC_GET = ("/api/status", "/api/history", "/api/session")
@@ -57,6 +70,9 @@ AUTH_TIMERS = {}
 
 
 def clear_auth(name):
+    global PENDING
+    if PENDING == name:
+        PENDING = None
     AUTH[name] = {"method": "none", "state": "none", "expires": 0, "error": "",
                   "authorize_url": "", "user_code": "", "verification_uri": "", "code_expires": 0}
     AUTH_TIMERS.pop(name, None)
@@ -68,18 +84,31 @@ for _provider in ("claude", "codex"):
 
 def auth_status():
     """Advance simulated network jobs; never return internal timers or secrets."""
+    global PENDING
     with AUTH_LOCK:
         for name, job in list(AUTH_TIMERS.items()):
             elapsed = time.monotonic() - job["start"]
             a = AUTH[name]
-            if name == "codex" and elapsed >= 1 and a["state"] == "pending":
+            if account(name)["provider"] == "codex" and elapsed >= 1 and a["state"] == "pending":
                 a.update(user_code="ABCD-1234", verification_uri="https://auth.openai.com/codex/device")
             if elapsed >= job["delay"]:
                 a.update(state="error" if job.get("bad") else "ok", error=job.get("error", "Invalid authorization code") if job.get("bad") else "",
                          expires=0 if job.get("bad") else int(time.time()) + 3600,
                          user_code="", verification_uri="", authorize_url="", code_expires=0)
                 del AUTH_TIMERS[name]
-        return {name: dict(value, mode=CONFIG[name]["mode"]) for name, value in AUTH.items()}
+                if PENDING == name:
+                    PENDING = None
+        result = {"accounts": {a["id"]: dict((k, v) for k, v in AUTH[a["id"]].items()
+                                  if k in ("state", "method", "expires", "error")) | {"mode": a["mode"]}
+                               for a in CONFIG["accounts"]}}
+        pending = AUTH.get(PENDING, {})
+        result["login"] = dict(account=PENDING, **{k: pending.get(k, 0 if k == "code_expires" else "")
+                                      for k in ("authorize_url", "user_code", "verification_uri", "code_expires")})
+        for provider in ("claude", "codex"):
+            name = first(provider)
+            if name:
+                result[provider] = dict(AUTH[name], mode=account(name)["mode"])
+        return result
 
 
 def masked(cfg):
@@ -90,6 +119,12 @@ def masked(cfg):
             d = d[k]
         if d.get(path[-1]):
             d[path[-1]] = MASK
+    for a in c["accounts"]:
+        a["token"] = MASK if a.get("token") else ""
+    for provider in ("claude", "codex"):
+        a = next((a for a in c["accounts"] if a["provider"] == provider), None)
+        if a:
+            c[provider] = copy.deepcopy(a)
     return c
 
 
@@ -100,7 +135,7 @@ def merge(dst, src, path=()):
         if isinstance(v, dict) and isinstance(dst.get(k), dict):
             wifi_changed |= merge(dst[k], v, path + (k,))
         else:
-            if v == MASK and (path + (k,)) in SECRETS:
+            if v == MASK and ((path + (k,)) in SECRETS or k == "token"):
                 continue
             if k in dst and type(dst[k]) is not type(v) and not (isinstance(dst[k], (int, float)) and isinstance(v, (int, float))):
                 continue  # ignore wrong types like the firmware would
@@ -108,6 +143,64 @@ def merge(dst, src, path=()):
                 wifi_changed = True
             dst[k] = v
     return wifi_changed
+
+
+def merge_config(body):
+    """Validate the desired list before any mutation; partial legacy posts affect first slots."""
+    global PENDING
+    body = copy.deepcopy(body)
+    desired = None
+    if "accounts" in body:
+        entries = body.pop("accounts")
+        if not isinstance(entries, list) or len(entries) > 6:
+            raise ValueError("accounts must contain 0..6 entries")
+        desired = []
+        reserved = {a["id"] for a in CONFIG["accounts"]}
+        reserved.update(e.get("id") for e in entries if isinstance(e, dict) and isinstance(e.get("id"), str))
+        for e in entries:
+            if not isinstance(e, dict):
+                raise ValueError("invalid account")
+            name = e.get("id")
+            if "id" in e and (not isinstance(name, str) or not re.fullmatch(r"[a-z0-9_-]{1,12}", name)):
+                raise ValueError("invalid account id")
+            old = account(name)
+            provider = e.get("provider", old["provider"] if old else None)
+            if provider not in ("claude", "codex") or (old and provider != old["provider"]):
+                raise ValueError("invalid provider or provider change")
+            label = e.get("label", old.get("label", "") if old else "")
+            if not isinstance(label, str) or len(label) > 16 or any(not 32 <= ord(c) <= 126 for c in label):
+                raise ValueError("invalid label")
+            if name is None:
+                k = 1
+                prefix = "c" if provider == "claude" else "x"
+                while f"{prefix}{k}" in reserved:
+                    k += 1
+                name = f"{prefix}{k}"
+                reserved.add(name)
+            if any(a["id"] == name for a in desired):
+                raise ValueError("duplicate account id")
+            a = copy.deepcopy(old) if old else dict(id=name, provider=provider, label="", enabled=True,
+                                                     mode="push", token="", account_id="", interval_min=5)
+            merge(a, e)
+            a["id"] = name
+            desired.append(a)
+    if desired is not None:
+        keep = {a["id"] for a in desired}
+        for name in list(AUTH):
+            if name not in keep:
+                clear_auth(name)
+                del AUTH[name]
+                PUSHED.pop(name, None)
+        for a in desired:
+            if a["id"] not in AUTH:
+                clear_auth(a["id"])
+        CONFIG["accounts"] = desired
+    for provider in ("claude", "codex"):
+        patch = body.pop(provider, None)
+        name = first(provider)
+        if desired is None and isinstance(patch, dict) and name:
+            merge(account(name), patch)
+    return merge(CONFIG, body)
 
 
 def weather(now):
@@ -134,7 +227,7 @@ def weather(now):
 def quota(name, now):
     if name in PUSHED:
         q = copy.deepcopy(PUSHED[name])
-    elif name == "claude":
+    elif account(name)["provider"] == "claude":
         q = {"plan": "pro" if OPTS["pro"] else "max", "five_hour": {"pct": 78.0, "reset": int(now + 2 * 3600 + 13 * 60)},
              "seven_day": {"pct": 34.0, "reset": int(now + 4 * 86400 + 5 * 3600)},
              "extra": [{"label": "7d Opus", "pct": 0.0, "reset": 0}, {"label": "7d Sonnet", "pct": 18.0, "reset": int(now + 4 * 86400)}],
@@ -146,9 +239,9 @@ def quota(name, now):
              "seven_day": {"pct": 91.0, "reset": int(now + 1 * 86400 + 7 * 3600)},
              "extra": [{"label": "Credits", "pct": -1, "reset": 0, "text": "0"}],
              "error": "", "updated": int(now - 130)}
-    c = CONFIG[name]
-    q.update({"enabled": c["enabled"], "mode": c["mode"], "interval_min": c["interval_min"], "ok": not q.get("error")})
-    a = auth_status()[name]
+    c = account(name)
+    q.update({"id": c["id"], "provider": c["provider"], "label": c["label"], "enabled": c["enabled"], "mode": c["mode"], "interval_min": c["interval_min"], "ok": not q.get("error")})
+    a = auth_status()["accounts"][name]
     q["auth"] = "ok" if a["state"] == "refreshing" else a["state"]
     if c["mode"] == "device" and a["state"] not in ("ok", "refreshing"):
         q.update(ok=False, error=a["error"], updated=0)
@@ -156,6 +249,7 @@ def quota(name, now):
 
 
 def history(name, now):
+    name = account(name)["provider"]
     pts = []
     end = int(now // 300) * 300
     for i in range(288):
@@ -259,15 +353,28 @@ class H(SimpleHTTPRequestHandler):
         if u.path == "/api/session":
             return self.send_json({"password_set": bool(LOGIN["password"]), "logged_in": self.logged_in()})
         if u.path == "/api/status":
-            return self.send_json({
-                "device": {"name": CONFIG["device_name"], "fw": "1.1.0", "ip": "192.168.4.1" if AP_MODE else "192.168.1.50",
+            result = {
+                "device": {"name": CONFIG["device_name"], "fw": "1.2.0", "ip": "192.168.4.1" if AP_MODE else "192.168.1.50",
                            "rssi": -58, "ssid": "" if AP_MODE else CONFIG["wifi"]["ssid"], "uptime": int(now - BOOT), "heap": 118432, "time": int(now), "ap_mode": AP_MODE},
-                "weather": weather(now), "alerts": CONFIG["alerts"], "claude": quota("claude", now), "codex": quota("codex", now)})
+                "weather": weather(now), "alerts": CONFIG["alerts"],
+                "accounts": [quota(a["id"], now) for a in CONFIG["accounts"]]}
+            for provider in ("claude", "codex"):
+                name = first(provider)
+                if name:
+                    result[provider] = next(a for a in result["accounts"] if a["id"] == name)
+            return self.send_json(result)
         if u.path == "/api/history":
-            p = parse_qs(u.query).get("provider", ["claude"])[0]
-            if p not in ("claude", "codex"):
-                return self.send_json({"error": "bad provider"}, 400)
-            return self.send_json(history(p, now))
+            query = parse_qs(u.query, keep_blank_values=True)
+            if "account" in query:
+                name = query["account"][0]
+            else:
+                p = query.get("provider", ["claude"])[0]
+                if p not in ("claude", "codex"):
+                    return self.send_json({"error": "bad provider"}, 400)
+                name = first(p)
+            if account(name) is None:
+                return self.send_json({"error": "unknown account"}, 404)
+            return self.send_json(history(name, now))
         if u.path == "/api/config":
             return self.send_json(masked(CONFIG))
         if u.path == "/api/auth/status":
@@ -287,6 +394,7 @@ class H(SimpleHTTPRequestHandler):
         return super().do_GET()
 
     def do_POST(self):
+        global PENDING
         u = urlparse(self.path)
         if u.path in ("/api/login", "/api/logout", "/api/password", "/api/ota", "/api/push"):
             if u.path != "/api/push":
@@ -307,35 +415,46 @@ class H(SimpleHTTPRequestHandler):
             return self.send_json({"ok": False, "error": "expected object"}, 400)
         if u.path.startswith("/api/auth/"):
             parts = u.path.strip("/").split("/")
-            if len(parts) != 4 or parts[2] not in AUTH:
-                return self.send_json({"ok": False, "error": "not found"}, 404)
-            name, action = parts[2:]
+            action = parts[-1]
             with AUTH_LOCK:
+                if action == "cancel":
+                    if PENDING:
+                        clear_auth(PENDING)
+                    return self.send_json({"ok": True})
+                query = parse_qs(u.query, keep_blank_values=True)
+                name = first(parts[2]) if len(parts) == 4 and parts[2] in ("claude", "codex") else query.get("account", [None])[0]
+                c = account(name)
+                if c is None:
+                    return self.send_json({"ok": False, "error": "unknown account"}, 404)
+                provider = c["provider"]
+                if action in ("start", "token") and PENDING is not None and (action == "start" or PENDING != name):
+                    return self.send_json({"ok": False, "error": "another login is in progress"}, 409)
                 a = AUTH[name]
                 if action == "logout":
                     clear_auth(name)
                 elif action == "start":
-                    CONFIG[name]["mode"] = "device"
+                    c["mode"] = "device"
                     clear_auth(name)
                     a = AUTH[name]
-                    a.update(state="pending", method="device_code" if name == "codex" else "oauth")
-                    if name == "codex":
+                    a.update(state="pending", method="device_code" if provider == "codex" else "oauth")
+                    PENDING = name
+                    if provider == "codex":
                         a["code_expires"] = int(time.time()) + 600
                         AUTH_TIMERS[name] = {"start": time.monotonic(), "delay": 15}
                     else:
                         a["authorize_url"] = "https://claude.ai/oauth/authorize?client_id=mock-aiq&response_type=code&state=mock-state&code_challenge=mock-pkce&code_challenge_method=S256"
                         return self.send_json({"ok": True, "authorize_url": a["authorize_url"]})
-                elif name == "claude" and action == "finish":
+                elif provider == "claude" and action == "finish":
                     code = str(b.get("code", "")).strip()
                     if not code or a["state"] != "pending" or a["method"] != "oauth":
                         return self.send_json({"ok": False, "error": "start OAuth and enter a code"}, 400)
                     AUTH_TIMERS[name] = {"start": time.monotonic(), "delay": 2, "bad": code.split("#")[0] == "bad"}
-                elif name == "claude" and action == "token":
+                elif provider == "claude" and action == "token":
                     token = str(b.get("token", "")).strip()
                     if not token.startswith("sk-ant-oat"):
                         return self.send_json({"ok": False, "error": "invalid setup token"}, 400)
                     clear_auth(name)
-                    CONFIG[name]["mode"] = "device"
+                    c["mode"] = "device"
                     AUTH[name].update(state="ok", method="setup_token", expires=int(time.time()) + 365 * 86400)
                     if token.endswith("-no-profile") or token.endswith("-expired"):
                         AUTH_TIMERS[name] = {"start": time.monotonic(), "delay": 2, "bad": True,
@@ -344,14 +463,24 @@ class H(SimpleHTTPRequestHandler):
                     return self.send_json({"ok": False, "error": "not found"}, 404)
             return self.send_json({"ok": True})
         if u.path == "/api/config":
-            rb = merge(CONFIG, b)
+            try:
+                with AUTH_LOCK:
+                    rb = merge_config(b)
+            except ValueError as error:
+                return self.send_json({"ok": False, "error": str(error)}, 400)
             return self.send_json({"ok": True, "reboot": rb})
         if u.path == "/api/push":
             p = b.get("provider")
-            if p not in ("claude", "codex"):
+            if "provider" in b and p not in ("claude", "codex"):
                 return self.send_json({"ok": False, "error": "bad provider"}, 400)
+            name = b.get("account") if "account" in b else first(p)
+            c = account(name)
+            if c is None:
+                return self.send_json({"ok": False, "error": "unknown account"}, 404)
+            if p is not None and c["provider"] != p:
+                return self.send_json({"ok": False, "error": "account/provider mismatch"}, 400)
             b["updated"] = int(time.time())
-            PUSHED[p] = b
+            PUSHED[name] = b
             return self.send_json({"ok": True})
         if u.path in ("/api/refresh", "/api/reboot", "/api/factory-reset"):
             if u.path == "/api/factory-reset":
@@ -359,8 +488,15 @@ class H(SimpleHTTPRequestHandler):
                 LOGIN["password"] = ""
                 LOGIN["sessions"].clear()
                 with AUTH_LOCK:
-                    for name in AUTH:
+                    for name in list(AUTH):
                         clear_auth(name)
+                    AUTH.clear()
+                    AUTH_TIMERS.clear()
+                    PUSHED.clear()
+                    CONFIG.clear()
+                    CONFIG.update(copy.deepcopy(DEFAULT_CONFIG))
+                    for a in CONFIG["accounts"]:
+                        clear_auth(a["id"])
             return self.send_json({"ok": True})
         return self.send_json({"error": "not found"}, 404)
 
@@ -373,13 +509,20 @@ def main():
     ap.add_argument("--ap", action="store_true")
     ap.add_argument("--claude-pro", action="store_true")
     ap.add_argument("--device-mode", action="store_true")
+    ap.add_argument("--accounts", type=int, choices=range(7), default=2, help="number of accounts (0..6)")
     a = ap.parse_args()
     CONFIG["api_key"] = a.api_key
     AP_MODE = a.ap
     OPTS["pro"] = a.claude_pro
+    entries = copy.deepcopy(CONFIG["accounts"][:a.accounts])
+    for i in range(2, a.accounts):
+        provider = "claude" if i % 2 == 0 else "codex"
+        entries.append(dict(id=f"{provider}{i}", provider=provider, label=f"Account {i+1}",
+                            enabled=True, mode="push", token="", interval_min=5))
+    merge_config({"accounts": entries})
     if a.device_mode:
-        for name in AUTH:
-            CONFIG[name]["mode"] = "device"
+        for c in CONFIG["accounts"]:
+            c["mode"] = "device"
     srv = ThreadingHTTPServer(("0.0.0.0", a.port), H)
     print(f"Mock AIQ device on http://localhost:{a.port}/  (web root: {WEB})")
     try:

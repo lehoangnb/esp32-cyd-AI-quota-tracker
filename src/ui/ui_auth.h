@@ -32,18 +32,19 @@ inline void ui_auth_build(UiAuthPanel& panel,lv_obj_t* parent,lv_coord_t x,lv_co
   lv_obj_add_flag(panel.qr,LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(panel.box,LV_OBJ_FLAG_HIDDEN);
 }
 inline void ui_auth_update(UiAuthPanel& panel,Provider p) {
-  const AuthInfo& a=g_ui.auth[p];
+  const AuthInfoLite& a=g_ui.auth[p];
   bool device=g_ui.cfg.enabled[p] && g_ui.cfg.mode[p]==MODE_DEVICE;
   bool pending=device && a.state==AUTH_S_PENDING;
   bool login=device && (a.state==AUTH_S_NONE || a.state==AUTH_S_ERROR);
   if(!pending && !login) { lv_obj_add_flag(panel.box,LV_OBJ_FLAG_HIDDEN); return; }
   lv_obj_clear_flag(panel.box,LV_OBJ_FLAG_HIDDEN);
-  bool code=pending && p==PROV_CODEX && a.user_code[0] && a.verification_uri[0];
+  const auto& l=g_ui.login;
+  bool code=pending && l.slot==p && p==PROV_CODEX && l.user_code[0] && l.verification_uri[0];
   if(code) {
     lv_obj_set_width(panel.label,lv_obj_get_width(panel.box)-(panel.compact?78:106));
-    lv_obj_align(panel.label,LV_ALIGN_LEFT_MID,0,0); ui_set_text(panel.label,a.user_code);
-    if(strcmp(panel.uri,a.verification_uri)) {
-      strlcpy(panel.uri,a.verification_uri,sizeof(panel.uri));
+    lv_obj_align(panel.label,LV_ALIGN_LEFT_MID,0,0); ui_set_text(panel.label,l.user_code);
+    if(strcmp(panel.uri,l.verification_uri)) {
+      strlcpy(panel.uri,l.verification_uri,sizeof(panel.uri));
       lv_qrcode_update(panel.qr,panel.uri,strlen(panel.uri));
     }
     lv_obj_clear_flag(panel.qr,LV_OBJ_FLAG_HIDDEN);

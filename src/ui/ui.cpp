@@ -55,7 +55,10 @@ lv_color_t page_color(PageId p) {
 // ---------------------------------------------------------------------------------------------
 // State snapshot
 void resample_hist(Provider p) {
-  const HistoryRing& r = g_state.history[p];
+  int slot=account_first(p);
+  UiHist& empty=g_ui.hist[p];
+  if(slot<0) { memset(empty.p5,-1,sizeof(empty.p5)); memset(empty.p7,-1,sizeof(empty.p7)); empty.n_valid=0; return; }
+  const HistoryRing& r = g_state.acc[slot].history;
   UiHist& h = g_ui.hist[p];
   memset(h.p5, -1, sizeof(h.p5));
   memset(h.p7, -1, sizeof(h.p7));
@@ -94,12 +97,12 @@ void copy_cfg() {
   u.night_start = c.display.night_start;
   u.night_end = c.display.night_end;
   u.flip = c.display.flip;
-  u.enabled[PROV_CLAUDE] = c.claude.enabled;
-  u.enabled[PROV_CODEX] = c.codex.enabled;
-  u.direct[PROV_CLAUDE] = c.claude.mode != MODE_PUSH;
-  u.direct[PROV_CODEX] = c.codex.mode != MODE_PUSH;
-  u.mode[PROV_CLAUDE] = c.claude.mode;
-  u.mode[PROV_CODEX] = c.codex.mode;
+  for(int p=0;p<PROV_COUNT;++p) {
+    int slot=account_first((Provider)p);
+    u.enabled[p]=slot>=0 && c.accounts[slot].enabled;
+    u.mode[p]=slot>=0?c.accounts[slot].mode:MODE_PUSH;
+    u.direct[p]=u.mode[p]!=MODE_PUSH;
+  }
   strlcpy(u.city, c.city.c_str(), sizeof(u.city));
   strlcpy(u.device_name, c.device_name.c_str(), sizeof(u.device_name));
 }
@@ -107,7 +110,8 @@ void copy_cfg() {
 uint32_t poll_state(bool resample) {
   uint32_t d = 0;
   state_lock();
-  if (g_state.rev_config != r_cfg) {
+  bool cfg_changed=g_state.rev_config != r_cfg;
+  if (cfg_changed) {
     r_cfg = g_state.rev_config;
     copy_cfg();
     d |= DIRTY_CFG;
@@ -118,17 +122,27 @@ uint32_t poll_state(bool resample) {
     d |= DIRTY_WX;
   }
   for (int p = 0; p < PROV_COUNT; p++) {
-    const bool changed = g_state.rev_quota[p] != r_q[p];
+    int slot=account_first((Provider)p);
+    uint32_t rev=slot>=0?g_state.acc[slot].rev:0;
+    const bool changed = cfg_changed || rev != r_q[p];
     if (changed) {
-      r_q[p] = g_state.rev_quota[p];
-      g_ui.quota[p] = g_state.quota[p];
-      g_ui.auth[p] = g_state.auth[p];
+      r_q[p] = rev;
+      g_ui.quota[p] = slot>=0?g_state.acc[slot].quota:QuotaData();
+      g_ui.auth[p] = slot>=0?g_state.acc[slot].auth:AuthInfoLite();
       d |= DIRTY_Q((Provider)p);
     }
     if (changed || resample) {
       resample_hist((Provider)p);
       d |= DIRTY_HIST;
     }
+  }
+  g_ui.login.slot=g_state.login.slot;
+  strlcpy(g_ui.login.user_code,g_state.login.user_code,sizeof(g_ui.login.user_code));
+  strlcpy(g_ui.login.verification_uri,g_state.login.verification_uri,sizeof(g_ui.login.verification_uri));
+  if(g_ui.login.slot>=0) {
+    int slot=g_ui.login.slot;
+    Provider p=config_get().accounts[slot].provider;
+    g_ui.login.slot=account_first(p)==slot?(int8_t)p:-1;
   }
   if (g_state.rev_sys != r_sys) {
     r_sys = g_state.rev_sys;

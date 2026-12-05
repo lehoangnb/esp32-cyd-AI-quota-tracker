@@ -134,7 +134,7 @@ void update_quota_card(QuotaCard& c, Provider p, uint32_t dirty) {
   ui_set_color(c.status, err ? ui_dim_color(C_CRIT, 200) : C_DIM);
   lv_obj_set_style_bg_color(c.status_dot, sc, 0);
   if (en && g_ui.cfg.mode[p]==MODE_DEVICE) {
-    const AuthInfo& a=g_ui.auth[p];
+    const AuthInfoLite& a=g_ui.auth[p];
     if (a.state==AUTH_S_NONE || a.state==AUTH_S_ERROR) ui_set_text(c.status,"Login in WebUI");
     else if (a.state==AUTH_S_PENDING) ui_set_text(c.status,"Finish login in browser");
   }

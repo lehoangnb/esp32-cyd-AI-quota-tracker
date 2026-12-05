@@ -3,6 +3,7 @@
 #include "app_state.h"
 #include "net/auth.h"
 #include <Preferences.h>
+#include <utility>
 
 static AppConfig g_config;
 static const char* NVS_NS  = "aiq";
@@ -18,7 +19,10 @@ static void put_secret(JsonObject o, const char* key, const String& v, bool mask
   else      o[key] = v;
 }
 
-static void provider_to_json(JsonObject o, const ProviderCfg& p, bool codex, bool mask) {
+static void provider_to_json(JsonObject o, const AccountCfg& p, bool codex, bool mask) {
+  o["id"] = p.id;
+  o["provider"] = provider_name(p.provider);
+  o["label"] = p.label;
   o["enabled"] = p.enabled;
   o["mode"] = prov_mode_name(p.mode);
   put_secret(o, "token", p.token, mask);
@@ -44,8 +48,14 @@ void config_to_json(JsonDocument& doc, bool mask) {
   l["lat"] = serialized(String(c.lat, 4));
   l["lon"] = serialized(String(c.lon, 4));
   r["weather_interval_min"] = c.weather_interval_min;
-  provider_to_json(r["claude"].to<JsonObject>(), c.claude, false, mask);
-  provider_to_json(r["codex"].to<JsonObject>(), c.codex, true, mask);
+  JsonArray accounts = r["accounts"].to<JsonArray>();
+  for (int i=0;i<c.account_n;++i)
+    provider_to_json(accounts.add<JsonObject>(),c.accounts[i],c.accounts[i].provider==PROV_CODEX,mask);
+  // Compatibility for the Phase 1 WebUI. Persist only the canonical array.
+  if (mask) for (int p=0;p<PROV_COUNT;++p) {
+    int slot=account_first((Provider)p);
+    if(slot>=0) provider_to_json(r[provider_name((Provider)p)].to<JsonObject>(),c.accounts[slot],p==PROV_CODEX,mask);
+  }
   JsonObject d = r["display"].to<JsonObject>();
   d["brightness"] = c.display.brightness;
   d["auto_dim"] = c.display.auto_dim;
@@ -56,6 +66,8 @@ void config_to_json(JsonDocument& doc, bool mask) {
   d["rotate_sec"] = c.display.rotate_sec;
   d["theme"] = c.display.theme;
   d["flip"] = c.display.flip;
+  d["acc_slide"] = c.display.acc_slide;
+  d["acc_slide_sec"] = c.display.acc_slide_sec;
   JsonObject a = r["alerts"].to<JsonObject>();
   a["warn_pct"] = c.warn_pct;
   a["crit_pct"] = c.crit_pct;
@@ -98,7 +110,7 @@ static void get_secret(JsonVariantConst v, String& out, size_t maxlen) {
   get_str(v, out, maxlen);
 }
 
-static void merge_provider(JsonVariantConst in, ProviderCfg& p) {
+static void merge_provider(JsonVariantConst in, AccountCfg& p) {
   if (!in.is<JsonObjectConst>()) return;
   get_bool(in["enabled"], p.enabled);
   if (in["mode"].is<const char*>()) {
@@ -107,16 +119,113 @@ static void merge_provider(JsonVariantConst in, ProviderCfg& p) {
     else if (!strcmp(mode, "direct")) p.mode = MODE_DIRECT;
     else if (!strcmp(mode, "push")) p.mode = MODE_PUSH;
   }
-  get_secret(in["token"], p.token, 4096);
+  if (in["direct"].is<bool>() && !in["mode"].is<const char*>()) p.mode = in["direct"].as<bool>() ? MODE_DIRECT : MODE_PUSH;
+  get_secret(in["token"], p.token, 8192);
   get_str(in["account_id"], p.account_id, 128);
   get_num(in["interval_min"], p.interval_min, 1, 1440);
 }
 
-bool config_merge_json(JsonVariantConst in) {
-  if (!in.is<JsonObjectConst>()) return false;
+static bool valid_id(const char* id) {
+  if(!id || !*id || strlen(id)>=ACC_ID_LEN) return false;
+  for(;*id;++id) if(!((*id>='a'&&*id<='z')||(*id>='0'&&*id<='9')||*id=='_'||*id=='-')) return false;
+  return true;
+}
+
+bool config_merge_json(JsonVariantConst in, String* error) {
+  auto reject = [&](const char* msg) { if(error) *error=msg; return false; };
+  if (!in.is<JsonObjectConst>()) return reject("expected JSON object");
   StateGuard g;
   AppConfig& c = g_config;
   String old_ssid = c.wifi_ssid, old_pass = c.wifi_pass;
+  if(!in["accounts"].isUnbound()) {
+    if(!in["accounts"].is<JsonArrayConst>() || in["accounts"].size()>MAX_ACCOUNTS) return reject("accounts must contain 0..6 entries");
+    AccountCfg desired[MAX_ACCOUNTS];
+    int n=0;
+    for(JsonVariantConst entry : in["accounts"].as<JsonArrayConst>()) {
+      if(!entry.is<JsonObjectConst>()) return reject("invalid account");
+      const char* id=entry["id"].as<const char*>();
+      if(!entry["id"].isUnbound() && (!valid_id(id) || entry["id"].as<JsonString>().size()!=strlen(id))) return reject("invalid account id");
+      int old=id?account_find(id):-1;
+      AccountCfg& a=desired[n];
+      if(old>=0) a=c.accounts[old];
+      const char* prov=entry["provider"].as<const char*>();
+      if(!entry["provider"].isUnbound() && !prov) return reject("invalid provider");
+      if(prov && (entry["provider"].as<JsonString>().size()!=strlen(prov) || (strcmp(prov,"claude") && strcmp(prov,"codex")))) return reject("invalid provider");
+      if(old<0 && !prov) return reject("provider required");
+      if(prov) {
+        Provider p=!strcmp(prov,"claude")?PROV_CLAUDE:PROV_CODEX;
+        if(old>=0 && p!=a.provider) return reject("cannot change provider");
+        a.provider=p;
+      }
+      if(id) strlcpy(a.id,id,sizeof(a.id));
+      else {
+        // Reserve every explicit id (including later entries) and all currently live ids.
+        for(unsigned k=1;;++k) {
+          snprintf(a.id,sizeof(a.id),"%c%u",a.provider==PROV_CLAUDE?'c':'x',k);
+          bool used=account_find(a.id)>=0;
+          for(int j=0;j<n;++j) used |= !strcmp(a.id,desired[j].id);
+          for(JsonVariantConst e:in["accounts"].as<JsonArrayConst>()) {
+            const char* eid=e["id"].as<const char*>(); if(eid) used |= !strcmp(eid,a.id);
+          }
+          if(!used) break;
+        }
+      }
+      for(int j=0;j<n;++j) if(!strcmp(a.id,desired[j].id)) return reject("duplicate account id");
+      if(!entry["label"].isUnbound()) {
+        const char* label=entry["label"].as<const char*>();
+        if(!label || strlen(label)>=ACC_LABEL_LEN || entry["label"].as<JsonString>().size()!=strlen(label)) return reject("invalid label");
+        for(const char* t=label;*t;++t) if((uint8_t)*t<32 || (uint8_t)*t>126) return reject("label must be printable ASCII");
+        strlcpy(a.label,label,sizeof(a.label));
+      }
+      merge_provider(entry,a);
+      ++n;
+    }
+    bool list_changed=n!=c.account_n;
+    for(int i=0;i<n;++i) {
+      if(strcmp(desired[i].id,c.accounts[i].id)||strcmp(desired[i].label,c.accounts[i].label)) list_changed=true;
+    }
+    // Erase missing accounts first so replacing all six slots never needs a seventh.
+    for(int i=c.account_n-1;i>=0;--i) {
+      bool keep=false;
+      for(int j=0;j<n;++j) keep |= !strcmp(c.accounts[i].id,desired[j].id);
+      if(keep) continue;
+      auth_logout(i);
+      for(int j=i;j+1<c.account_n;++j) {
+        std::swap(c.accounts[j],c.accounts[j+1]);
+        std::swap(g_state.acc[j],g_state.acc[j+1]);
+        auth_swap_slots(j,j+1);
+      }
+      --c.account_n;
+      c.accounts[c.account_n]=AccountCfg();
+    }
+    // Move retained slots into the desired order, preserving quota/history and credentials.
+    for(int i=0;i<n;++i) {
+      int old=account_find(desired[i].id);
+      if(old<0) {
+        old=c.account_n++;
+        c.accounts[old]=AccountCfg();
+        strlcpy(c.accounts[old].id,desired[i].id,ACC_ID_LEN);
+        c.accounts[old].provider=desired[i].provider;
+        g_state.acc[old]=AccountState();
+        auth_new_slot(old);
+      }
+      if(old!=i) {
+        std::swap(c.accounts[old],c.accounts[i]);
+        std::swap(g_state.acc[old],g_state.acc[i]);
+        auth_swap_slots(old,i);
+      }
+    }
+    for(int i=n;i<c.account_n;++i) { auth_logout(i); c.accounts[i]=AccountCfg(); }
+    c.account_n=n;
+    for(int i=0;i<n;++i) c.accounts[i]=std::move(desired[i]);
+    if(list_changed) ++g_state.rev_accounts;
+  } else {
+    for(int p=0;p<PROV_COUNT;++p) {
+      int slot=account_first((Provider)p);
+      if(slot>=0) merge_provider(in[provider_name((Provider)p)],c.accounts[slot]);
+    }
+  }
+
 
   get_str(in["device_name"], c.device_name, 32);
   JsonVariantConst w = in["wifi"];
@@ -135,8 +244,6 @@ bool config_merge_json(JsonVariantConst in) {
     get_float(l["lon"], c.lon, -180.f, 180.f);
   }
   get_num(in["weather_interval_min"], c.weather_interval_min, 5, 1440);
-  merge_provider(in["claude"], c.claude);
-  merge_provider(in["codex"], c.codex);
   JsonVariantConst d = in["display"];
   if (d.is<JsonObjectConst>()) {
     get_num(d["brightness"], c.display.brightness, 0, 100);
@@ -148,6 +255,8 @@ bool config_merge_json(JsonVariantConst in) {
     get_num(d["rotate_sec"], c.display.rotate_sec, 3, 3600);
     get_str(d["theme"], c.display.theme, 16);
     get_bool(d["flip"], c.display.flip);
+    get_bool(d["acc_slide"], c.display.acc_slide);
+    get_num(d["acc_slide_sec"], c.display.acc_slide_sec, 3, 60);
   }
   JsonVariantConst a = in["alerts"];
   if (a.is<JsonObjectConst>()) {
@@ -173,7 +282,7 @@ void config_load() {
   // Stored as a blob (NVS string entries are limited to 4000 B; Codex JWTs are large).
   String s;
   size_t len = p.isKey(NVS_KEY) ? p.getBytesLength(NVS_KEY) : 0;
-  if (len > 0 && len < 16384) {
+  if (len > 0 && len < 65536) {
     char* buf = (char*)malloc(len + 1);
     if (buf) {
       p.getBytes(NVS_KEY, buf, len);
@@ -199,11 +308,14 @@ void config_load() {
 }
 
 bool config_save() {
+  StateGuard guard; // serialize/persist the same config revision as an atomic local operation
   String s;
   {
     JsonDocument doc;
     config_to_json(doc, false);
-    serializeJson(doc, s);
+    if(doc.overflowed()) return false;
+    size_t expected=measureJson(doc);
+    if(serializeJson(doc, s)!=expected || s.length()!=expected) return false;
   }
   Preferences p;
   if (!p.begin(NVS_NS, false)) return false;
@@ -214,6 +326,7 @@ bool config_save() {
 }
 
 void config_factory_reset() {
+  StateGuard guard;
   auth_factory_reset();
   Preferences p;
   if (p.begin(NVS_NS, false)) {
@@ -223,4 +336,10 @@ void config_factory_reset() {
   StateGuard g;
   g_config = AppConfig();
   g_state.rev_config++;
+  g_state.rev_accounts++;
+}
+
+void config_device_mode(int slot) {
+  g_config.accounts[slot].mode=MODE_DEVICE;
+  ++g_state.rev_config;
 }

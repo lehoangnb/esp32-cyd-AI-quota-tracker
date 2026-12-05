@@ -3,7 +3,8 @@
 // Locking: g_state is guarded by a RECURSIVE FreeRTOS mutex, so a function that already holds
 // state_lock() may call helpers (e.g. config_merge_json) that lock again. Every state_lock()
 // must be paired with exactly one state_unlock() on the same task. Keep critical sections short
-// and never do I/O (HTTP, NVS, LVGL drawing of large objects) while holding the lock.
+// and never do HTTP or LVGL drawing while holding the lock. Local auth/config NVS commits
+// hold it to serialize persistence with logout/removal and prevent stale grants being restored.
 #include "app_state.h"
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
@@ -53,4 +54,17 @@ const HistPoint& HistoryRing::at(uint16_t i) const {
   if (count == 0) return pts[0];
   if (i >= count) i = count - 1;
   return pts[(head + HIST_N - count + i) % HIST_N];
+}
+
+#include "config.h"
+int account_find(const char* id) {
+  if (!id) return -1;
+  const AppConfig& c = config_get();
+  for (int i=0; i<c.account_n; ++i) if (!strcmp(c.accounts[i].id,id)) return i;
+  return -1;
+}
+int account_first(Provider p) {
+  const AppConfig& c = config_get();
+  for (int i=0; i<c.account_n; ++i) if (c.accounts[i].provider==p) return i;
+  return -1;
 }

@@ -1,5 +1,7 @@
 // AI Quota + Weather Dashboard — ESP32-3248S035 (CYD 3.5"). Entry point (W1).
 // Core 1: Arduino loop -> LVGL/UI (W2). Core 0: net_task (WiFi/NTP/HTTPS) + AsyncTCP web server.
+#undef CORE_DEBUG_LEVEL
+#define CORE_DEBUG_LEVEL 3
 #include <Arduino.h>
 #include "app_state.h"
 #include "config.h"
@@ -47,10 +49,9 @@ static void led_update() {
     en = c.led_alerts;
     warn = c.warn_pct;
     crit = c.crit_pct;
-    const ProviderCfg* pc[PROV_COUNT] = {&c.claude, &c.codex};
-    for (uint8_t i = 0; i < PROV_COUNT; i++) {
-      if (!pc[i]->enabled || !g_state.quota[i].updated) continue;
-      maxp = max(maxp, max(g_state.quota[i].five_hour.pct, g_state.quota[i].seven_day.pct));
+    for (uint8_t i = 0; i < c.account_n; i++) {
+      if (!c.accounts[i].enabled || !g_state.acc[i].quota.updated) continue;
+      maxp = max(maxp, max(g_state.acc[i].quota.five_hour.pct, g_state.acc[i].quota.seven_day.pct));
     }
   }
   if (!en || maxp < 0) led_set(false, false, false);
@@ -77,14 +78,16 @@ void setup() {
   ui_init();
   net_start();
   web_init();
-  Serial.printf("setup done, heap %u (max block %u)\n", ESP.getFreeHeap(), ESP.getMaxAllocHeap());
+  log_i("boot heap=%u maxblk=%u accounts=%u", ESP.getFreeHeap(), ESP.getMaxAllocHeap(), config_get().account_n);
 }
 
 void loop() {
   ui_loop();
 
   static uint32_t reboot_at = 0;
-  if (g_state.req_reboot && !reboot_at) reboot_at = millis() + 1000;   // let the HTTP reply go out
+  bool reboot_requested; uint32_t config_rev;
+  { StateGuard g; reboot_requested=g_state.req_reboot; config_rev=g_state.rev_config; }
+  if (reboot_requested && !reboot_at) reboot_at = millis() + 1000;   // let the HTTP reply go out
   if (reboot_at && (int32_t)(millis() - reboot_at) >= 0) {
     ota_mark_valid();               // a requested reboot is not a crash: keep this image
     Serial.println("rebooting");
@@ -98,9 +101,9 @@ void loop() {
   static int16_t last_bl = -1;
   static uint32_t last_cfg_rev = 0;
   uint32_t now = millis();
-  if (now - t_1s >= 1000 || g_state.rev_config != last_cfg_rev) {
+  if (now - t_1s >= 1000 || config_rev != last_cfg_rev) {
     t_1s = now;
-    last_cfg_rev = g_state.rev_config;
+    last_cfg_rev = config_rev;
     uint8_t b = target_brightness();
     if (b != last_bl) {
       display_set_brightness(b);

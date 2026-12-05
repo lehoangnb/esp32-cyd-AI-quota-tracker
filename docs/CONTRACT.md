@@ -92,11 +92,11 @@ Integration points:
   ```
   `utilization` is a percent 0..100.
 - Token source: `~/.claude/.credentials.json` → `claudeAiOauth.accessToken` (expires ~hours;
-  `refreshToken` rotates). **The device does NOT refresh tokens** (refreshing would rotate the
-  refresh token and log the user's Claude Code out). Two modes:
+  `refreshToken` rotates). The device never refreshes borrowed CLI tokens. Modes per account:
   - `push` (default, recommended): the PC bridge (W4) reads local creds, calls the API, and POSTs
     the result to the device `/api/push`.
   - `direct`: user pastes an access token in WebUI; device polls; on 401 set `error="token expired"`.
+  - `device`: independent device-owned OAuth or setup-token; see §10.
 
 ### Codex (ChatGPT plan limits)
 - `GET https://chatgpt.com/backend-api/wham/usage`
@@ -111,160 +111,182 @@ Integration points:
    "credits":{"has_credits":false,"unlimited":false,"balance":"0"}}
   ```
   primary = 5 h window, secondary = 7 day window.
-- Token source: `~/.codex/auth.json` → `tokens.access_token`, `tokens.account_id`. Same two modes
-  (`push` default, `direct` optional). chatgpt.com may block non-browser TLS clients via
+- Token source: `~/.codex/auth.json` → `tokens.access_token`, `tokens.account_id`. Same per-account modes
+  (`push` default, `direct` or independent `device` login optional). chatgpt.com may block non-browser TLS clients via
   Cloudflare — that is another reason `push` is the default.
 
 W4 must verify these endpoints/fields against reality (call them with the local creds, print a
 redacted response) and record findings in `docs/USAGE_APIS.md`. If they differ, W4 reports the
 difference to the coordinator; the normalized push schema below stays the same.
 
-## 6. Shared data model (`src/app_state.h`, coordinator-owned)
+## 6. Shared data model (`src/app_state.h`, `src/config.h`)
 
-See the header. Summary: `AppState` contains `WeatherData`, two `QuotaData` (claude, codex),
-`HistoryRing` per provider (5h% and 7d% samples every 5 min, 288 samples = 24 h), wifi/system info.
+Firmware version: **1.2.0**. `MAX_ACCOUNTS = 6` total across providers, including disabled accounts.
+`AppConfig.accounts[]` and `AppState.acc[]` use the same compact slot indices; stable account `id`
+is the external API/NVS handle. Each slot has quota, a 288-point/24-hour history ring, auth-lite
+(state, method, expiry, 48-byte error) and revision counter. History samples are six packed bytes
+(epoch + two signed percentages), retaining all 288 points without alignment padding. `account_find(id)` / `account_first(provider)`
+return a slot or -1; callers hold `state_lock()`.
 
-## 7. REST API (served by W1, consumed by W3 WebUI and W4 bridge)
+One device-wide `PendingLogin` holds the slot, code expiry, authorization URL, user code and verification
+URI. PKCE/device-code secrets also have one private owner. `rev_accounts` changes on add/remove/reorder/
+rename; `rev_config` changes on config merges. Removal erases that id's `aiqauth` blob, clears its state,
+and compacts both arrays under the lock. Retained histories, credentials and pending login follow ids
+when reordered. Generations invalidate logout/removal results; quota fetch results additionally require
+that the original slot still holds the same id, mode and credentials.
 
-All JSON. CORS header `Access-Control-Allow-Origin: *` on `/api/*`.
-**Login:** only `GET /api/status`, `GET /api/history` and `GET /api/session` are public (dashboard).
-Every other endpoint except `/api/push` needs header `X-Session: <token>`, else 401
-`"login required"`. `/api/push` (bridge) is guarded by `X-API-Key` when config `api_key` is non-empty.
-- One password (6–64 printable ASCII, no spaces), salted SHA-256 in NVS namespace `aiqweb`; cleared by
-  factory reset or TFT System → "Reset pwd". Sessions live in RAM (max 4, 12 h idle, lost on reboot).
-- `GET /api/session` → `{"password_set":bool,"logged_in":bool}`
-- `POST /api/login` header `X-Password` → `{"ok":true,"token":".."}`; 403 no password set.
-- `POST /api/password` header `X-New-Password`; changing needs `X-Session` + `X-Password`, first-time
-  set needs `X-API-Key` if configured. Drops all sessions and returns a new token.
-- `POST /api/logout`.
-- 401 wrong password, 429 locked 30 s after 5 failures. These headers are not in the CORS allow list.
-- `/api/status` also carries `"alerts":{"warn_pct","crit_pct"}` and per-provider `"interval_min"`.
+## 7. REST API
 
-- `GET /api/status` →
-  ```json
-  {"device":{"name":"AIQ-Dash","fw":"1.0.0","ip":"192.168.1.50","rssi":-58,"uptime":12345,
-             "heap":123456,"time":1733380000,"ap_mode":false},
-   "weather":{"ok":true,"updated":1733380000,"city":"Hanoi","temp":24.5,"feels":25.1,"hum":70,
-              "code":3,"is_day":true,"wind":8.2,"wind_dir":120,"pressure":1012,"uv":3.1,
-              "hourly":[{"t":1733380000,"temp":24.1,"pop":10,"code":3}],         // 24 entries
-              "daily":[{"t":1733356800,"code":61,"tmax":27,"tmin":20,"pop":80,
-                        "sunrise":1733353000,"sunset":1733393000}]},              // 5 entries
-   "claude":{"enabled":true,"mode":"push","ok":true,"updated":1733380000,"error":"",
-             "plan":"max",
-             "five_hour":{"pct":37.0,"reset":1733392800},
-             "seven_day":{"pct":12.0,"reset":1733800000},
-             "extra":[{"label":"7d Opus","pct":0.0,"reset":0},{"label":"7d Sonnet","pct":5.0,"reset":1733800000}]},
-   "codex":{ ...same shape as claude...,
-             "extra":[{"label":"Credits","pct":-1,"reset":0,"text":"0"}]}}
-  ```
-  Times are unix epoch seconds (UTC). `reset` 0 = unknown. `pct` -1 = unknown.
-- `GET /api/history?provider=claude|codex` →
-  `{"interval":300,"points":[[epoch,pct5h,pct7d], ...]}` oldest first, up to 288.
-- `GET /api/config` → config JSON (secrets masked as `"********"` if set, `""` if not).
-- `POST /api/config` (body = partial or full config JSON) → merges, saves, `{"ok":true,"reboot":bool}`.
-  Masked value `"********"` means "keep existing secret". Reboot needed if wifi changed.
-- `POST /api/push` (bridge) body:
-  ```json
-  {"provider":"claude","plan":"max","five_hour":{"pct":37.0,"reset":1733392800},
-   "seven_day":{"pct":12.0,"reset":1733800000},"extra":[...same as status...],"error":""}
-  ```
-  → `{"ok":true}`. Sets mode-independent data, `updated=now`, `ok = error==""`, appends history.
-- `POST /api/refresh` → triggers immediate refetch of weather + direct-mode providers.
-- `POST /api/reboot`, `POST /api/factory-reset`.
-- OTA (needs login):
-  - `POST /api/ota` header `X-Session`, multipart/form-data with `firmware.bin` →
-    `{"ok":true,"reboot":true}`; 409 if an update is running, 400 for a bad image.
-  - The new image is confirmed after 30 s uptime (or a requested reboot); a crash/reset before that
-    rolls back to the previous slot.
-- `GET /api/wifi/scan` → `{"networks":[{"ssid":"..","rssi":-50,"secure":true}]}` (async scan; may return
-  `{"scanning":true}` first — WebUI polls).
+All JSON, `Access-Control-Allow-Origin: *`. Times are UTC epoch seconds; zero means unknown.
+Quota `pct=-1` means unknown. No credentials are returned by status/auth APIs; config masks set
+secrets as `"********"` (unset = `""`). JSON response arrays are bounded and serialized through
+`AsyncResponseStream`; ArduinoJson 7 documents allocate on demand, with allocation failure → 503.
+Request bodies are limited to 56 KiB (413 above the limit).
 
-## 8. Config JSON (stored in NVS, served by /api/config)
+Only `GET /api/status`, `/api/history`, `/api/session` are public. Other endpoints require
+`X-Session`, except `/api/push` which requires `X-API-Key` when configured. Missing session →
+401 `"login required"`. Web handlers never perform blocking HTTP; network work stays in `net_task`.
+
+Session/password endpoints (unchanged):
+- `GET /api/session` → `{password_set,logged_in}`.
+- `POST /api/login`, header `X-Password` → `{ok:true,token}`; 403 if password unset.
+- `POST /api/password`, header `X-New-Password`; changes require session + `X-Password`, first setup
+  requires `X-API-Key` if configured. Drops sessions and returns a new token.
+- `POST /api/logout` drops the session. Password: 6–64 printable ASCII, no spaces, salted SHA-256 in
+  `aiqweb`. At most four RAM sessions, 12-hour idle lifetime; wrong password → 401, five failures →
+  429/30-second lock. Factory reset or TFT "Reset pwd" clears password. Password/session headers
+  are deliberately absent from the CORS allow list.
+
+`GET /api/status` returns:
+```json
+{"device":{"name":"AIQ-Dash","fw":"1.2.0","ip":"192.168.1.50","rssi":-58,
+            "ssid":"HomeWiFi","uptime":12345,"heap":100000,"time":1733380000,"ap_mode":false},
+ "weather":{"ok":true,"updated":1733380000,"error":"","city":"Hanoi","units":"metric",
+            "temp":24.5,"feels":25.1,"hum":70,"code":3,"is_day":true,"wind":8.2,
+            "wind_dir":120,"pressure":1012,"uv":3.1,"hourly":[],"daily":[]},
+ "alerts":{"warn_pct":75,"crit_pct":90},
+ "accounts":[{"id":"claude","provider":"claude","label":"","enabled":true,"mode":"push",
+              "interval_min":5,"auth":"none","ok":true,"updated":1733380000,"error":"",
+              "plan":"max","five_hour":{"pct":37,"reset":1733392800},
+              "seven_day":{"pct":12,"reset":1733800000},"extra":[]}],
+ "claude":{"id":"claude","provider":"claude","label":"","enabled":true,"mode":"push",
+           "interval_min":5,"auth":"none","ok":true,"updated":1733380000,"error":"",
+           "plan":"max","five_hour":{"pct":37,"reset":1733392800},
+           "seven_day":{"pct":12,"reset":1733800000},"extra":[]}}
+```
+Accounts are in config order, including disabled entries. Legacy `claude` / `codex` keys alias the
+first account of each provider, omitted if absent. `auth` mirrors auth state, with `refreshing`
+reported as `ok`. Extras: at most four `{label,pct,reset,text?}` entries. Weather hourly entries
+(up to 24): `{t,temp,pop,code}`; daily entries (up to 5): `{t,code,tmax,tmin,pop,sunrise,sunset}`.
+
+- `GET /api/history?account=<id>` → `{interval:300,points:[[epoch,pct5h,pct7d],...]}`,
+  oldest first, up to 288. Legacy `?provider=claude|codex` selects the first provider account
+  (default Claude when neither selector is supplied). Unknown/missing account → 404 `"unknown account"`.
+- `GET /api/config` → §8, secrets masked.
+- `POST /api/config` → validated merge, save, `{ok:true,reboot:bool}`; WiFi changes need reboot.
+  Invalid account list → 400 with no merge. NVS save failure → 500 (runtime merge has occurred).
+- `POST /api/push` accepts normalized quota fields from status plus optional `provider` / `account`:
+  `{"provider":"claude","account":"work","plan":"max","five_hour":{"pct":37,"reset":0},
+    "seven_day":{"pct":12,"reset":0},"extra":[],"error":""}`.
+  With `account`, route by id; if provider is also supplied it must match (400 otherwise).
+  Without `account`, provider is required and selects its first account. Unknown id/no matching
+  account → 404 `"unknown account"`. Accepted in any mode, including disabled accounts; updates
+  timestamp, sets `ok` from empty error, and samples successful quota into history. Returns `{ok:true}`.
+- `POST /api/refresh` queues weather and enabled direct/device account jobs.
+- `POST /api/reboot`, `/api/factory-reset`; factory reset clears config, the **entire `aiqauth`
+  namespace**, and web password/sessions, then reboots.
+- `POST /api/ota`, session header + multipart `firmware.bin` → `{ok:true,reboot:true}`;
+  409 if busy, 400 for invalid image. Firmware is confirmed after 30 seconds uptime or requested
+  reboot; earlier crash/reset rolls back.
+- `GET /api/wifi/scan` → `{scanning:true}` while pending, then
+  `{networks:[{ssid,rssi,secure},...]}`.
+- Account login endpoints: §10. All require a web session.
+
+## 8. Config JSON (NVS `aiq/cfg` blob)
 
 ```json
-{"device_name":"AIQ-Dash",
- "wifi":{"ssid":"","pass":""},
- "api_key":"",
- "timezone":"ICT-7", "tz_label":"Asia/Ho_Chi_Minh",
- "units":"metric",
- "location":{"city":"Hanoi","lat":21.0285,"lon":105.8542},
- "weather_interval_min":15,
- "claude":{"enabled":true,"mode":"push","token":"","interval_min":5},
- "codex":{"enabled":true,"mode":"push","token":"","account_id":"","interval_min":5},
+{"device_name":"AIQ-Dash","wifi":{"ssid":"","pass":""},"api_key":"",
+ "timezone":"ICT-7","tz_label":"Asia/Ho_Chi_Minh","units":"metric",
+ "location":{"city":"Hanoi","lat":21.0285,"lon":105.8542},"weather_interval_min":15,
+ "accounts":[
+   {"id":"claude","provider":"claude","label":"","enabled":true,"mode":"push","token":"","interval_min":5},
+   {"id":"codex","provider":"codex","label":"","enabled":true,"mode":"push","token":"","account_id":"","interval_min":5}],
  "display":{"brightness":80,"auto_dim":true,"night_brightness":15,"night_start":23,"night_end":6,
-            "rotate_screens":true,"rotate_sec":15,"theme":"dark","flip":false},
+            "rotate_screens":true,"rotate_sec":15,"theme":"dark","flip":false,
+            "acc_slide":true,"acc_slide_sec":6},
  "alerts":{"warn_pct":75,"crit_pct":90,"led":true}}
 ```
 
-WiFi provisioning: if no SSID or connection fails for 20 s → start AP `AIQ-Setup-XXXX` (open, or pass
-`aiqsetup`), IP 192.168.4.1, DNS captive portal redirect to `/`. The TFT shows the AP name + IP + a hint.
-mDNS hostname `aiq.local`.
+`POST` with `accounts` replaces the complete ordered list (0..6); entries match by id and omitted
+fields of retained entries keep their values. Omitted existing ids are removed. New entries require
+provider; omitted id is generated as unique `c1..` / `x1..`. Explicit ids must be unique and match
+`[a-z0-9_-]{1,12}`; a retained id's provider cannot change. Labels: printable ASCII, at most 16 chars.
+`token:"********"` keeps the secret for that id, even across reorder. `interval_min` clamps to 1..1440;
+`acc_slide_sec` clamps to 3..60. Slideshow settings are persisted now; TFT slideshow is Phase 2.
 
-## 9. TFT UI (480x320 landscape) — visual direction
+Loading a legacy config without `accounts` migrates its Claude/Codex settings into ids **exactly**
+`claude` and `codex`, retaining `aiqauth/claude` and `aiqauth/codex` grants. Fresh defaults use those
+same two accounts. Legacy boolean `direct` is accepted when `mode` is absent. Persistence uses only
+`accounts`; masked GET also includes first-account `claude`/`codex` config aliases for the Phase 1
+WebUI. Legacy partial posts apply to the first account of that provider; they do not create absent
+accounts. When `accounts` is supplied it takes precedence over these aliases.
 
-Dark, modern "glass" dashboard. Background near-black navy (#0B1020) with subtle gradient; cards
-#151B2E with 12 px radius; accent colors: Claude = coral/orange (#D97757), Codex = teal/green
-(#10A37F), weather = sky blue (#4FC3F7); status colors ok #22C55E, warn #F59E0B, crit #EF4444.
-Screens (swipe left/right or tap bottom dots; auto-rotate optional):
-1. **Overview**: top bar (time, date, wifi, city); left: weather card (big icon, temp, condition,
-   hi/lo); right: two quota cards (Claude, Codex) each with two arc gauges (5h, 7d), % value and
-   "resets in 2h13m" countdown.
-2. **Claude detail**: big arc 5h + arc 7d, extra limits list (Opus/Sonnet bars), line chart of 5h% & 7d%
-   over last 24 h (lv_chart), last update/error.
-3. **Codex detail**: same layout with Codex colors, plan type, credits.
-4. **Weather detail**: current details (feels, humidity, wind, UV, pressure, sunrise/sunset),
-   24 h temperature line chart + precipitation bars, 5-day forecast row with icons.
-5. **System** (long-press top bar or last screen): IP, RSSI, uptime, heap, QR/URL for WebUI, brightness slider.
-Gauge color follows thresholds (warn_pct, crit_pct). Weather icons drawn with LVGL primitives or small
-built-in images (C arrays) — no SD card dependency.
+WiFi: missing SSID or 20-second failure starts AP `AIQ-Setup-XXXX` (open or password `aiqsetup`),
+192.168.4.1 with DNS captive portal. TFT shows AP/IP/hint. mDNS: `aiq.local`.
 
-## 10. Device-managed login ("device" mode) — added 2026-12-05
+## 9. TFT UI (Phase 1 compatibility)
 
-Goal: the ESP32 fetches Claude/Codex usage with **its own OAuth session** (own refresh token,
-refreshed by the device), so no PC bridge is needed and the PC CLIs are never logged out.
-Push (bridge) and direct (pasted token) modes stay as alternatives.
+480x320 landscape, LVGL 8, English/ASCII text. Existing fixed Overview, Claude detail, Codex detail,
+Weather, System pages remain. The snapshot resolves `account_first(provider)`; absent providers
+are disabled/empty. No per-account screens or carousel yet. Existing two quota cards, colors,
+charts, touch navigation, auto-rotation and login panels remain. The snapshot stores auth-lite
+per provider and only the pending code/URI fields it uses, avoiding duplicated authorization URL buffers. LED alert
+severity includes all enabled accounts.
 
-### 10.1 Config / modes
-- Provider `mode` in config JSON becomes one of `"push" | "direct" | "device"`.
-  `src/config.h` `ProviderCfg::direct` (bool) is replaced by `enum ProvMode : uint8_t { MODE_PUSH, MODE_DIRECT, MODE_DEVICE }`
-  field `mode`. Old configs with `"direct"` keep loading.
-- OAuth secrets (access token, refresh token, expiry epoch, codex account_id, claude long-lived token)
-  live in a SEPARATE NVS namespace `aiqauth` (one blob per provider), never in the config JSON and
-  never returned by any API, never printed on Serial (log only first 6 chars).
-- Claude has two device methods: `oauth` (PKCE login, device refreshes) and `setup_token`
-  (user pastes the ~1-year token from `claude setup-token`; no refresh; used as Bearer as-is).
+Phase 2 owns dynamic pages, account labels/badges, overview slideshow/swipes and LVGL/heap tests
+with six accounts. Phase 3 owns multi-account WebUI and Rust bridge; no bridge changes in Phase 1.
 
-### 10.2 REST endpoints (all require a login session, §7)
-- `GET /api/auth/status` →
-  ```json
-  {"claude":{"mode":"device","method":"oauth","state":"ok","expires":1733400000,"error":"",
-             "authorize_url":"","user_code":"","verification_uri":""},
-   "codex": {"mode":"device","method":"device_code","state":"pending","expires":0,"error":"",
-             "user_code":"ABCD-1234","verification_uri":"https://auth.openai.com/codex/device","code_expires":1733381000}}
-  ```
-  `state`: `none` (not logged in) | `pending` (login in progress) | `ok` | `refreshing` | `error`.
-  `method`: claude `oauth|setup_token|none`, codex `device_code|none`.
-- `POST /api/auth/codex/start` → starts the OpenAI device-code flow on the device (net task does the
-  HTTP; the handler only sets a request flag) → `{"ok":true}`; WebUI then polls `/api/auth/status`
-  until `user_code` appears, shows it + a link/QR to `verification_uri`, and keeps polling until
-  `state` is `ok` or `error`. The device polls the token endpoint at the server-given interval until
-  the code expires.
-- `POST /api/auth/claude/start` → device generates PKCE verifier (32 random bytes, base64url) + state,
-  keeps them in RAM, returns `{"ok":true,"authorize_url":"https://claude.ai/oauth/authorize?..."}`.
-- `POST /api/auth/claude/finish` body `{"code":"<code>#<state>"}` (the string the Anthropic callback
-  page shows; accept with or without `#state`) → queued for the net task → `{"ok":true}`; result via
-  `/api/auth/status`.
-- `POST /api/auth/claude/token` body `{"token":"sk-ant-oat01-..."}` → stores a setup-token,
-  method `setup_token`, state `ok` (validated on next fetch; 401 → state `error`).
-- `POST /api/auth/claude/logout`, `POST /api/auth/codex/logout` → wipe that provider's auth blob.
-- `/api/status` provider objects gain `"auth":"none|pending|ok|error"` (mirror of state) so the
-  dashboard can show "login required".
+## 10. Device-managed login (`device` mode)
 
-### 10.3 Device behavior
-- Refresh the access token when it expires within 10 min (or on 401, once). Persist rotated refresh
-  tokens immediately. On `invalid_grant` → state `error`, error "login again".
-- TFT: when Codex login is pending, the Codex page (and a toast/banner on Overview) shows the user code
-  in large text + QR of `verification_uri`. When any device-mode provider is in `none`/`error`, show
-  "Login in WebUI" instead of gauges.
-- All endpoint/client-id/redirect/scope constants in ONE header `src/net/oauth_consts.h` with a comment
-  citing where each value was verified (openai/codex source file, community reference).
+Each account owns independent access/refresh tokens and expiry; Codex also stores its upstream
+account id. Secrets live in a separate NVS `aiqauth` blob keyed by stable account id, never in
+config/status/auth responses and never logged in full. Claude methods: `oauth` (PKCE, device-owned
+refresh) or `setup_token` (long-lived token from `claude setup-token`, no refresh). Codex:
+`device_code`. Push/direct remain alternatives and never rotate borrowed CLI refresh tokens.
+
+`GET /api/auth/status`:
+```json
+{"login":{"account":"work","authorize_url":"","user_code":"ABCD-1234",
+           "verification_uri":"https://auth.openai.com/codex/device","code_expires":1733381000},
+ "accounts":{"work":{"mode":"device","method":"device_code","state":"pending",
+                       "expires":0,"error":""}}}
+```
+`login.account` is null when idle, strings empty, expiry zero. States:
+`none|pending|ok|refreshing|error`; methods: `none|oauth|setup_token|device_code`.
+Legacy top-level `claude` / `codex` auth objects remain for the first provider accounts, with
+login URL/code/URI/expiry populated only for the pending owner (omitted provider if absent).
+
+- `POST /api/auth/start?account=<id>` starts a login and persists that account's device mode.
+  Claude returns `{ok:true,authorize_url}` generated locally via PKCE. Codex returns `{ok:true}`;
+  poll status for user code/URI, then success/error. HTTP and token polling run in net_task only.
+- Only **one pending login device-wide**, including queued requests. Any second start → 409
+  `"another login is in progress"`, with no config/grant mutation.
+- `POST /api/auth/finish?account=<id>`, Claude only, body `{code:"<code>#<state>"}`
+  (state suffix optional) queues exchange; result via status.
+- `POST /api/auth/token?account=<id>`, Claude only, body `{token:"sk-ant-oat01-..."}` stores
+  setup-token and selects device mode. Pending login owned by another account → same 409.
+- `POST /api/auth/logout?account=<id>` invalidates work, clears grant/quota/history and erases its blob.
+- `POST /api/auth/cancel` drops pending requests/PKCE/code data, invalidates their results, and restores
+  the prior saved grant if present. No account selector needed.
+- Unknown ids → 404. Finish/token on Codex → 400. Old `/api/auth/claude/{start,finish,token,logout}`
+  and `/api/auth/codex/{start,logout}` are aliases selecting the first provider account.
+
+Refresh begins within 10 min of expiry, or once on 401. Rotated refresh tokens are persisted before
+success; `invalid_grant` and related terminal errors require login again. Login expiry releases the
+single pending owner, including offline waits. Reorder preserves login ownership; removal/logout/
+cancel cannot resurrect a stale grant. All OAuth endpoint/client/redirect/scope constants live in
+`src/net/oauth_consts.h` with verification comments. HTTPS currently uses `setInsecure()`.
+
+Boot logs free heap and max allocatable block via `log_i`; target with six accounts is ≥60 KiB free
+and ≥40 KiB contiguous. Static growth budget is about 12 KiB; no PSRAM, additional tasks or per-slot
+large login buffers. Actual device heap/TLS/Serial behavior requires hardware validation.

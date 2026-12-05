@@ -6,37 +6,41 @@
 #include "config.h"
 #include "auth.h"
 
-// A 401 gets exactly one refresh-and-retry for a device-owned grant. Direct mode never refreshes.
-static int usage_get(Provider p, const char* url, JsonDocument& doc, const JsonDocument& filter,
-                     char* err, size_t errlen, bool& device, String& used_token) {
-  String account;
-  {
-    StateGuard g;
-    const ProviderCfg& c = p==PROV_CLAUDE ? config_get().claude : config_get().codex;
-    device = c.mode==MODE_DEVICE;
-    if (!device) { used_token=c.token; account=c.account_id; }
-  }
-  if (device && !auth_credentials(p,used_token,account)) { strlcpy(err,"Login in WebUI",errlen); return -102; }
-  int code=0;
-  for (int attempt=0; attempt<2; ++attempt) {
-    String bearer="Bearer "+used_token;
-    HttpHeader headers[]={{"Authorization",bearer.c_str()}, {"Accept","application/json"},
-      {"User-Agent",p==PROV_CLAUDE?"claude-code/2.0.0":"codex_cli_rs/0.174.0"},
-      {p==PROV_CLAUDE?"anthropic-beta":"ChatGPT-Account-Id",p==PROV_CLAUDE?"oauth-2025-04-20":account.c_str()}};
-    code=https_get_json(url,headers,4,doc,filter,err,errlen);
-    if (code!=401 || !device || attempt || !auth_refresh(p,true)) break;
-    if (!auth_credentials(p,used_token,account)) break;
-  }
-  if (device && code!=200) auth_usage_error(p,code);
-  return code;
+struct UsageRequest {
+  char id[ACC_ID_LEN] = "";
+  Provider provider;
+  ProvMode mode;
+  uint32_t generation;
+  String token, account;
+};
+// Caller holds StateGuard, including error paths: removed/reordered slots never receive old results.
+static bool usage_current(int slot,const UsageRequest& r) {
+  if(slot<0 || slot>=config_get().account_n) return false;
+  const AccountCfg& c=config_get().accounts[slot];
+  if(strcmp(c.id,r.id) || c.provider!=r.provider || c.mode!=r.mode || !c.enabled ||
+     auth_generation(slot)!=r.generation) return false;
+  if(r.mode==MODE_DIRECT) return c.token==r.token && c.account_id==r.account;
+  String access,account;
+  return r.mode==MODE_DEVICE && auth_credentials(slot,access,account) && access==r.token && account==r.account;
 }
-
-// Caller holds StateGuard. A logout / changed grant while GET was in flight drops its result.
-static bool usage_current(Provider p, bool device, const String& used) {
-  const ProviderCfg& c=p==PROV_CLAUDE?config_get().claude:config_get().codex;
-  if (!device) return c.mode==MODE_DIRECT && c.token==used;
-  String access, account;
-  return c.mode==MODE_DEVICE && auth_credentials(p,access,account) && access==used;
+static int usage_get(int slot,const char* url,JsonDocument& doc,const JsonDocument& filter,
+                     char* err,size_t errlen,UsageRequest& r) {
+  int code=0;
+  for(int attempt=0;attempt<2;++attempt) {
+    String bearer="Bearer "+r.token;
+    HttpHeader headers[]={{"Authorization",bearer.c_str()}, {"Accept","application/json"},
+      {"User-Agent",r.provider==PROV_CLAUDE?"claude-code/2.0.0":"codex_cli_rs/0.174.0"},
+      {r.provider==PROV_CLAUDE?"anthropic-beta":"ChatGPT-Account-Id",r.provider==PROV_CLAUDE?"oauth-2025-04-20":r.account.c_str()}};
+    code=https_get_json(url,headers,4,doc,filter,err,errlen);
+    if(code!=401 || r.mode!=MODE_DEVICE || attempt) break;
+    { StateGuard g; if(!usage_current(slot,r)) break; }
+    if(!auth_refresh(slot,true)) break;
+    { StateGuard g;
+      if(slot>=config_get().account_n || strcmp(config_get().accounts[slot].id,r.id) || auth_generation(slot)!=r.generation) break;
+      if(!auth_credentials(slot,r.token,r.account)) break;
+    }
+  }
+  return code;
 }
 
 static void set_window(QuotaWindow& w, float pct, uint32_t reset) {
@@ -58,20 +62,20 @@ static uint32_t stamp() {
   return n ? n : (uint32_t)time(nullptr);
 }
 
-void quota_set_error(Provider p, const char* err) {
+void quota_set_error(int slot, const char* err) {
   StateGuard g;
-  QuotaData& q = g_state.quota[p];
+  QuotaData& q = g_state.acc[slot].quota;
   q.ok = false;
   strlcpy(q.error, err, sizeof(q.error));
-  g_state.rev_quota[p]++;
+  g_state.acc[slot].rev++;
 }
 
-static void history_add(Provider p) {     // caller holds lock
+static void history_add(int slot) {     // caller holds lock
   uint32_t now = net_now();
   if (!now) return;
-  const QuotaData& q = g_state.quota[p];
+  const QuotaData& q = g_state.acc[slot].quota;
   if (q.five_hour.pct < 0 && q.seven_day.pct < 0) return;
-  g_state.history[p].push(now, q.five_hour.pct, q.seven_day.pct);
+  g_state.acc[slot].history.push(now, q.five_hour.pct, q.seven_day.pct);
 }
 
 static const char* http_err(int code, const char* err) {
@@ -83,8 +87,7 @@ static const char* http_err(int code, const char* err) {
 
 // ---------------- Claude ----------------
 
-bool claude_fetch() {
-  bool device; String used_token;
+static bool claude_fetch(int slot,UsageRequest& request) {
   JsonDocument filter;
   for (const char* k : {"five_hour", "seven_day", "seven_day_opus", "seven_day_sonnet"}) {
     filter[k]["utilization"] = true;
@@ -94,10 +97,14 @@ bool claude_fetch() {
   for (const char* k : {"is_enabled", "monthly_limit", "used_credits", "utilization"}) filter["extra_usage"][k] = true;
   JsonDocument doc;
   char err[48];
-  int code = usage_get(PROV_CLAUDE,"https://api.anthropic.com/api/oauth/usage",doc,filter,err,sizeof(err),device,used_token);
+  int code = usage_get(slot,"https://api.anthropic.com/api/oauth/usage",doc,filter,err,sizeof(err),request);
   if (code != 200) {
     log_w("claude: %d %s", code, err);
-    quota_set_error(PROV_CLAUDE, http_err(code, err));
+    StateGuard g;
+    if(usage_current(slot,request)) {
+      if(request.mode==MODE_DEVICE) auth_usage_error(slot,code);
+      quota_set_error(slot,http_err(code,err));
+    }
     return false;
   }
   auto win = [&](const char* k, float& pct, uint32_t& reset) -> bool {
@@ -117,8 +124,8 @@ bool claude_fetch() {
   bool has_s = win("seven_day_sonnet", ps, rs);
 
   StateGuard g;
-  if (!usage_current(PROV_CLAUDE,device,used_token)) return false;
-  QuotaData& q = g_state.quota[PROV_CLAUDE];
+  if (!usage_current(slot,request)) return false;
+  QuotaData& q = g_state.acc[slot].quota;
   set_window(q.five_hour, p5, r5);
   set_window(q.seven_day, p7, r7);
   q.extra_n = 0;
@@ -136,16 +143,15 @@ bool claude_fetch() {
   q.ok = true;
   q.error[0] = 0;
   q.updated = stamp();
-  history_add(PROV_CLAUDE);
-  g_state.rev_quota[PROV_CLAUDE]++;
+  history_add(slot);
+  g_state.acc[slot].rev++;
   log_i("claude ok: 5h=%.0f 7d=%.0f", p5, p7);
   return true;
 }
 
 // ---------------- Codex ----------------
 
-bool codex_fetch() {
-  bool device; String used_token;
+static bool codex_fetch(int slot,UsageRequest& request) {
   JsonDocument filter;
   filter["plan_type"] = true;
   for (const char* k : {"primary_window", "secondary_window"}) {
@@ -157,10 +163,14 @@ bool codex_fetch() {
   filter["credits"] = true;
   JsonDocument doc;
   char err[48];
-  int code = usage_get(PROV_CODEX,"https://chatgpt.com/backend-api/wham/usage",doc,filter,err,sizeof(err),device,used_token);
+  int code = usage_get(slot,"https://chatgpt.com/backend-api/wham/usage",doc,filter,err,sizeof(err),request);
   if (code != 200) {
     log_w("codex: %d %s", code, err);
-    quota_set_error(PROV_CODEX, http_err(code, err));
+    StateGuard g;
+    if(usage_current(slot,request)) {
+      if(request.mode==MODE_DEVICE) auth_usage_error(slot,code);
+      quota_set_error(slot,http_err(code,err));
+    }
     return false;
   }
   uint32_t now = stamp();
@@ -182,8 +192,8 @@ bool codex_fetch() {
   win("secondary_window", p7, r7);
 
   StateGuard g;
-  if (!usage_current(PROV_CODEX,device,used_token)) return false;
-  QuotaData& q = g_state.quota[PROV_CODEX];
+  if (!usage_current(slot,request)) return false;
+  QuotaData& q = g_state.acc[slot].quota;
   set_window(q.five_hour, p5, r5);
   set_window(q.seven_day, p7, r7);
   const char* plan = doc["plan_type"].as<const char*>();
@@ -200,26 +210,48 @@ bool codex_fetch() {
   q.ok = true;
   q.error[0] = 0;
   q.updated = now;
-  history_add(PROV_CODEX);
-  g_state.rev_quota[PROV_CODEX]++;
+  history_add(slot);
+  g_state.acc[slot].rev++;
   log_i("codex ok: 5h=%.0f 7d=%.0f", p5, p7);
   return true;
+}
+
+bool account_fetch(int slot) {
+  UsageRequest r;
+  { StateGuard g;
+    if(slot<0 || slot>=config_get().account_n) return false;
+    const AccountCfg& c=config_get().accounts[slot];
+    if(!c.enabled || c.mode==MODE_PUSH) return false;
+    strlcpy(r.id,c.id,sizeof(r.id)); r.provider=c.provider; r.mode=c.mode;
+    r.generation=auth_generation(slot);
+    if(c.mode==MODE_DEVICE) { if(!auth_credentials(slot,r.token,r.account)) return false; }
+    else { r.token=c.token; r.account=c.account_id; }
+  }
+  return r.provider==PROV_CLAUDE?claude_fetch(slot,r):codex_fetch(slot,r);
 }
 
 // ---------------- Bridge push ----------------
 
 bool net_apply_push(JsonVariantConst b, char* err, size_t errlen) {
-  const char* prov = b["provider"].as<const char*>();
-  Provider p;
-  if (prov && strcmp(prov, "claude") == 0) p = PROV_CLAUDE;
-  else if (prov && strcmp(prov, "codex") == 0) p = PROV_CODEX;
-  else { snprintf(err, errlen, "provider must be claude|codex"); return false; }
+  StateGuard g;
+  const char* prov=b["provider"].as<const char*>();
+  bool has_provider=!b["provider"].isUnbound();
+  if(has_provider && (!prov || (strcmp(prov,"claude") && strcmp(prov,"codex")))) {
+    strlcpy(err,"provider must be claude|codex",errlen); return false;
+  }
+  int slot;
+  if(!b["account"].isUnbound()) slot=account_find(b["account"].as<const char*>());
+  else if(prov) slot=account_first(!strcmp(prov,"claude")?PROV_CLAUDE:PROV_CODEX);
+  else { strlcpy(err,"provider or account required",errlen); return false; }
+  if(slot<0) { strlcpy(err,"unknown account",errlen); return false; }
+  if(prov && strcmp(provider_name(config_get().accounts[slot].provider),prov)) {
+    strlcpy(err,"account/provider mismatch",errlen); return false;
+  }
 
   const char* perr = b["error"].as<const char*>();
   if (!perr) perr = "";
 
-  StateGuard g;
-  QuotaData& q = g_state.quota[p];
+  QuotaData& q = g_state.acc[slot].quota;
   if (b["plan"].is<const char*>()) strlcpy(q.plan, b["plan"].as<const char*>(), sizeof(q.plan));
   JsonVariantConst w5 = b["five_hour"], w7 = b["seven_day"];
   if (w5.is<JsonObjectConst>()) set_window(q.five_hour, json_float(w5["pct"], -1), json_u32(w5["reset"]));
@@ -234,8 +266,8 @@ bool net_apply_push(JsonVariantConst b, char* err, size_t errlen) {
   q.ok = perr[0] == 0;
   strlcpy(q.error, perr, sizeof(q.error));
   q.updated = stamp();
-  if (q.ok) history_add(p);
-  g_state.rev_quota[p]++;
+  if (q.ok) history_add(slot);
+  g_state.acc[slot].rev++;
   return true;
 }
 
@@ -244,18 +276,12 @@ bool net_apply_push(JsonVariantConst b, char* err, size_t errlen) {
 // Called by net_task once per 5-min slot: append current 5h/7d % for each enabled provider whose
 // data is newer than 15 min. (Pushes/fetches also add points; HistoryRing coalesces per slot.)
 void history_sample_all(uint32_t now) {
-  bool en[PROV_COUNT];
-  {
-    StateGuard g;
-    en[PROV_CLAUDE] = config_get().claude.enabled;
-    en[PROV_CODEX] = config_get().codex.enabled;
-  }
   StateGuard g;
-  for (uint8_t i = 0; i < PROV_COUNT; i++) {
-    const QuotaData& q = g_state.quota[i];
-    if (!en[i] || !q.updated || now < q.updated || now - q.updated > 900) continue;
-    if (q.five_hour.pct < 0 && q.seven_day.pct < 0) continue;
-    g_state.history[i].push(now, q.five_hour.pct, q.seven_day.pct);
-    g_state.rev_quota[i]++;
+  for(int i=0;i<config_get().account_n;++i) {
+    const QuotaData& q=g_state.acc[i].quota;
+    if(!config_get().accounts[i].enabled || !q.updated || now<q.updated || now-q.updated>900) continue;
+    if(q.five_hour.pct<0 && q.seven_day.pct<0) continue;
+    g_state.acc[i].history.push(now,q.five_hour.pct,q.seven_day.pct);
+    ++g_state.acc[i].rev;
   }
 }

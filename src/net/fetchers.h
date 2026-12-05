@@ -6,9 +6,8 @@
 #include "app_state.h"
 
 bool weather_fetch();
-bool claude_fetch();    // direct mode: GET api.anthropic.com/api/oauth/usage
-bool codex_fetch();     // direct mode: GET chatgpt.com/backend-api/wham/usage
+bool account_fetch(int slot);
 
 // Shared helpers (fetchers.cpp / push.cpp)
-void quota_set_error(Provider p, const char* err);          // ok=false, keeps last values
+void quota_set_error(int slot, const char* err);          // ok=false, keeps last values
 void history_sample_all(uint32_t now);                       // 5-min sampler, see net_task
