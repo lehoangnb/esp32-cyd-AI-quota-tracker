@@ -15,10 +15,60 @@ static lv_style_t st_bar_main;
 static lv_style_t st_bar_ind;
 static lv_style_t st_badge;
 static bool s_styles_ready = false;
+static bool s_light = false;
+
+// Same field order as UiPalette.
+struct PalHex {
+  uint32_t bg, bg2, card, card2, border, text, dim, muted, track, grid;
+  uint32_t claude, codex, weather, ok, warn, crit, sun, temp, rain;
+  uint32_t cloud, cloud_rain, cloud_dark, cloud_storm, moon, fog, snow;
+};
+static_assert(sizeof(PalHex) / sizeof(uint32_t) == sizeof(UiPalette) / sizeof(lv_color_t),
+              "PalHex and UiPalette must list the same colours");
+
+static const PalHex PAL_DARK = {
+  0x0B1020, 0x131A35, 0x161D33, 0x11172A, 0x262F4D, 0xE8ECF6, 0x8D97B5, 0x56617F, 0x252D48, 0x1F2742,
+  0xD97757, 0x10A37F, 0x4FC3F7, 0x22C55E, 0xF59E0B, 0xEF4444, 0xFBBF24, 0xFBBF24, 0x60A5FA,
+  0xDCE3EE, 0xAEB8C9, 0x6B778D, 0x7F8AA0, 0xE6E9F2, 0x94A3B8, 0xF1F5F9,
+};
+// Light: soft blue-grey screen, white cards, slate text; accents darkened for contrast on white.
+static const PalHex PAL_LIGHT = {
+  0xE9EEF6, 0xD6DEEB, 0xFFFFFF, 0xF3F6FB, 0xCBD4E2, 0x0F172A, 0x475569, 0x8792A6, 0xE2E8F0, 0xE6EBF2,
+  0xC8623F, 0x0D8F6F, 0x0288D1, 0x16A34A, 0xD97706, 0xDC2626, 0xF59E0B, 0xEA580C, 0x2563EB,
+  0xB4C0D2, 0x93A1B7, 0x56637A, 0x6B778D, 0xF2B632, 0x94A3B8, 0x7DB4E6,
+};
+
+UiPalette g_pal;
+
+static void load_palette(const PalHex& h) {
+  const uint32_t* src = reinterpret_cast<const uint32_t*>(&h);
+  lv_color_t* dst = reinterpret_cast<lv_color_t*>(&g_pal);
+  for (size_t i = 0; i < sizeof(UiPalette) / sizeof(lv_color_t); i++) dst[i] = lv_color_hex(src[i]);
+}
+
+static void style_colors() {
+  lv_style_set_bg_color(&st_screen, C_BG);
+  lv_style_set_text_color(&st_screen, C_TEXT);
+  lv_style_set_border_color(&st_card, C_BORDER);
+  lv_style_set_arc_color(&st_arc_main, C_TRACK);
+  lv_style_set_bg_color(&st_bar_main, C_TRACK);
+}
+
+bool theme_is_light() { return s_light; }
+
+void theme_apply(bool light) {
+  theme_init();
+  if (light == s_light) return;
+  s_light = light;
+  load_palette(light ? PAL_LIGHT : PAL_DARK);
+  style_colors();
+  lv_obj_report_style_change(NULL);
+}
 
 void theme_init() {
   if (s_styles_ready) return;
   s_styles_ready = true;
+  load_palette(PAL_DARK);
 
   lv_style_init(&st_screen);
   lv_style_set_bg_color(&st_screen, C_BG);   // C_BG -> C_BG2 gradient: see screen_draw_cb

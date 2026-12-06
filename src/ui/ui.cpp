@@ -52,6 +52,22 @@ lv_color_t page_color(const UiPage& p) {
   return p.kind == PAGE_WEATHER ? C_WEATHER : C_DIM;
 }
 
+// display.theme "auto": light between today's sunrise and sunset (forecast data), else the
+// current-conditions is_day flag; light until the first weather fetch.
+bool want_light() {
+  if (g_ui.cfg.theme == 1) return true;
+  if (g_ui.cfg.theme != 2) return false;
+  const WeatherData& w = g_ui.wx;
+  const uint32_t now = ui_now();
+  if (now) {
+    for (int i = 0; i < w.daily_n; i++) {
+      const WxDaily& d = w.daily[i];
+      if (d.sunrise && d.sunset && now >= d.t && now < d.t + 86400u) return now >= d.sunrise && now < d.sunset;
+    }
+  }
+  return w.ok ? w.is_day : true;
+}
+
 // ---------------------------------------------------------------------------------------------
 // State snapshot
 void copy_cfg() {
@@ -69,6 +85,7 @@ void copy_cfg() {
   u.night_end = c.display.night_end;
   u.flip = c.display.flip;
   u.vi = c.display.vi;
+  u.theme = c.display.theme == "light" ? 1 : c.display.theme == "auto" ? 2 : 0;
   u.acc_slide = c.display.acc_slide;
   u.acc_slide_sec = c.display.acc_slide_sec;
   strlcpy(u.city, c.city.c_str(), sizeof(u.city));
@@ -276,6 +293,15 @@ void build_overlay() {
     s_dots[i] = d;
   }
   s_page_number = ui_label(s_dots_box, FONT_12, C_DIM, "");
+}
+
+// Overlay labels keep their build-time colours; refresh them after a palette swap.
+void restyle_overlay() {
+  ui_set_color(s_time, C_TEXT);
+  ui_set_color(s_date, C_DIM);
+  ui_set_color(s_city, C_DIM);
+  ui_set_color(s_alert, C_WARN);
+  ui_set_color(s_page_number, C_DIM);
 }
 
 void update_dots() {
@@ -498,6 +524,7 @@ void ui_goto(uint8_t id, int dir, bool force) {
 void ui_init() {
   theme_init();
   poll_state();
+  theme_apply(want_light());
   rebuild_pages();
   build_overlay();
   update_topbar();
@@ -546,6 +573,15 @@ uint32_t ui_loop() {
   if (!s_pages_pending && g_ui.cfg.vi != s_vi_shown && (int32_t)(now - s_nav_lock_until) >= 0) {
     s_vi_shown = g_ui.cfg.vi;
     ui_goto(s_page, +1, true);
+    dirty = DIRTY_ALL;
+  }
+  // Theme swap: new palette, then rebuild the visible page (colours are set at build time).
+  if (!s_pages_pending && (dirty & (DIRTY_CFG | DIRTY_WX | DIRTY_TICK)) && want_light() != theme_is_light() &&
+      (int32_t)(now - s_nav_lock_until) >= 0) {
+    theme_apply(!theme_is_light());
+    restyle_overlay();
+    ui_goto(s_page, +1, true);
+    update_dots();
     dirty = DIRTY_ALL;
   }
   if (dirty && !s_pages_pending) {

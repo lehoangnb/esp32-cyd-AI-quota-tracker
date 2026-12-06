@@ -4,13 +4,13 @@
 #include "ui_internal.h"
 #include "ui_theme.h"
 
-#define COL_CLOUD       lv_color_hex(0xDCE3EE)
-#define COL_CLOUD_RAIN  lv_color_hex(0xAEB8C9)
-#define COL_CLOUD_DARK  lv_color_hex(0x6B778D)
-#define COL_CLOUD_STORM lv_color_hex(0x7F8AA0)
-#define COL_MOON        lv_color_hex(0xE6E9F2)
-#define COL_FOG         lv_color_hex(0x94A3B8)
-#define COL_SNOW        lv_color_hex(0xF1F5F9)
+#define COL_CLOUD       (g_pal.cloud)
+#define COL_CLOUD_RAIN  (g_pal.cloud_rain)
+#define COL_CLOUD_DARK  (g_pal.cloud_dark)
+#define COL_CLOUD_STORM (g_pal.cloud_storm)
+#define COL_MOON        (g_pal.moon)
+#define COL_FOG         (g_pal.fog)
+#define COL_SNOW        (g_pal.snow)
 
 WxKind wx_kind(uint8_t c) {
   switch (c) {

@@ -32,6 +32,7 @@ struct UiCfg {
   uint8_t  night_brightness = 15, night_start = 23, night_end = 6;
   bool     flip = false;
   bool     vi = true;
+  uint8_t  theme = 0;              // display.theme: 0 dark, 1 light, 2 auto (light from sunrise to sunset)
   bool     acc_slide = true;
   uint16_t acc_slide_sec = 6;
   char     city[32] = "";
