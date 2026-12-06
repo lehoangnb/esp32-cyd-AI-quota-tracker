@@ -3,26 +3,34 @@
 #include <lvgl.h>
 #include <stddef.h>
 
-// Palette (CONTRACT §9)
-#define C_BG        lv_color_hex(0x0B1020)
-#define C_BG2       lv_color_hex(0x131A35)
-#define C_CARD      lv_color_hex(0x161D33)
-#define C_CARD2     lv_color_hex(0x11172A)
-#define C_BORDER    lv_color_hex(0x262F4D)
-#define C_TEXT      lv_color_hex(0xE8ECF6)
-#define C_DIM       lv_color_hex(0x8D97B5)
-#define C_MUTED     lv_color_hex(0x56617F)
-#define C_TRACK     lv_color_hex(0x252D48)
-#define C_GRID      lv_color_hex(0x1F2742)
-#define C_CLAUDE    lv_color_hex(0xD97757)
-#define C_CODEX     lv_color_hex(0x10A37F)
-#define C_WEATHER   lv_color_hex(0x4FC3F7)
-#define C_OK        lv_color_hex(0x22C55E)
-#define C_WARN      lv_color_hex(0xF59E0B)
-#define C_CRIT      lv_color_hex(0xEF4444)
-#define C_SUN       lv_color_hex(0xFBBF24)
-#define C_TEMP      lv_color_hex(0xFBBF24)
-#define C_RAIN      lv_color_hex(0x60A5FA)
+// Palette (CONTRACT §9). Runtime-switchable: display.theme "dark" | "light" | "auto" (light outside
+// the auto-dim night hours). Every field is an lv_color_t, in the same order as PalHex in ui_theme.cpp.
+struct UiPalette {
+  lv_color_t bg, bg2, card, card2, border, text, dim, muted, track, grid;
+  lv_color_t claude, codex, weather, ok, warn, crit, sun, temp, rain;
+  lv_color_t cloud, cloud_rain, cloud_dark, cloud_storm, moon, fog, snow;
+};
+extern UiPalette g_pal;
+
+#define C_BG        (g_pal.bg)
+#define C_BG2       (g_pal.bg2)
+#define C_CARD      (g_pal.card)
+#define C_CARD2     (g_pal.card2)
+#define C_BORDER    (g_pal.border)
+#define C_TEXT      (g_pal.text)
+#define C_DIM       (g_pal.dim)
+#define C_MUTED     (g_pal.muted)
+#define C_TRACK     (g_pal.track)
+#define C_GRID      (g_pal.grid)
+#define C_CLAUDE    (g_pal.claude)
+#define C_CODEX     (g_pal.codex)
+#define C_WEATHER   (g_pal.weather)
+#define C_OK        (g_pal.ok)
+#define C_WARN      (g_pal.warn)
+#define C_CRIT      (g_pal.crit)
+#define C_SUN       (g_pal.sun)
+#define C_TEMP      (g_pal.temp)
+#define C_RAIN      (g_pal.rain)
 
 // 12..28 add Vietnamese letters and fall back to Montserrat; 40/48 only show digits.
 LV_FONT_DECLARE(font_vi_12)
@@ -39,6 +47,8 @@ LV_FONT_DECLARE(font_vi_28)
 #define FONT_48 (&lv_font_montserrat_48)
 
 void theme_init();
+void theme_apply(bool light);   // swaps g_pal + shared styles; caller rebuilds screens
+bool theme_is_light();
 
 lv_obj_t* ui_screen_create();                                    // gradient bg, not scrollable
 lv_obj_t* ui_card(lv_obj_t* parent, lv_coord_t x, lv_coord_t y, lv_coord_t w, lv_coord_t h);

@@ -23,6 +23,7 @@ struct SystemWidgets {
   lv_obj_t* ap_ssid;
   char      qr_text[80];
   lv_obj_t* pw_lbl;
+  lv_obj_t* theme_lbl;
   uint32_t  pw_armed;       // millis() of the first tap, 0 = idle
 };
 SystemWidgets& W = ui_widgets<SystemWidgets>();
@@ -53,6 +54,24 @@ void slider_cb(lv_event_t* e) {
     config_save();
     state_unlock();
   }
+}
+
+const char* theme_name(uint8_t t) {
+  return t == 1 ? tr("Theme: Light", "Nền: Sáng") : t == 2 ? tr("Theme: Auto", "Nền: Tự động") : tr("Theme: Dark", "Nền: Tối");
+}
+
+// Cycles dark -> light -> auto and persists display.theme; ui_loop swaps the palette and
+// rebuilds this page on the next config poll (never inside this callback).
+void theme_cb(lv_event_t*) {
+  static const char* const VAL[3] = {"dark", "light", "auto"};
+  const uint8_t next = (uint8_t)((g_ui.cfg.theme + 1) % 3);
+  ui_set_text(W.theme_lbl, theme_name(next));
+  JsonDocument doc;
+  doc["display"]["theme"] = VAL[next];
+  state_lock();
+  config_merge_json(doc.as<JsonVariantConst>());
+  config_save();
+  state_unlock();
 }
 
 void refresh_cb(lv_event_t*) {
@@ -148,8 +167,8 @@ void build_normal(lv_obj_t* scr) {
   l = ui_label(c, FONT_14, C_TEXT, tr(LV_SYMBOL_IMAGE "  Brightness", LV_SYMBOL_IMAGE "  Độ sáng"));
   lv_obj_set_pos(l, 12, 10);
   W.slider = lv_slider_create(c);
-  lv_obj_set_pos(W.slider, 150, 15);
-  lv_obj_set_size(W.slider, 236, 8);
+  lv_obj_set_pos(W.slider, 124, 15);
+  lv_obj_set_size(W.slider, 136, 8);
   lv_slider_set_range(W.slider, 5, 100);
   lv_obj_set_style_bg_color(W.slider, C_TRACK, LV_PART_MAIN);
   lv_obj_set_style_bg_color(W.slider, C_WEATHER, LV_PART_INDICATOR);
@@ -160,7 +179,8 @@ void build_normal(lv_obj_t* scr) {
   lv_obj_add_event_cb(W.slider, slider_cb, LV_EVENT_VALUE_CHANGED, NULL);
   lv_obj_add_event_cb(W.slider, slider_cb, LV_EVENT_RELEASED, NULL);
   W.bri_val = ui_label(c, FONT_14, C_DIM, "");
-  lv_obj_align(W.bri_val, LV_ALIGN_TOP_RIGHT, -12, 10);
+  lv_obj_set_pos(W.bri_val, 272, 10);
+  W.theme_lbl = lv_obj_get_child(make_btn(c, theme_name(g_ui.cfg.theme), 322, 4, 130, theme_cb), 0);
 
   make_btn(c, tr(LV_SYMBOL_REFRESH "  Refresh now", LV_SYMBOL_REFRESH "  Làm mới"), 12, 46, 150, refresh_cb);
   if (display_touch_is_resistive()) make_btn(c, tr(LV_SYMBOL_EDIT "  Calibrate touch", LV_SYMBOL_EDIT "  Chỉnh cảm ứng"), 172, 46, 170, calib_cb);
@@ -225,6 +245,7 @@ void page_system_update(uint32_t dirty) {
       snprintf(b, sizeof(b), "%u%%", v);
       ui_set_text(W.bri_val, b);
     }
+    ui_set_text(W.theme_lbl, theme_name(g_ui.cfg.theme));
   }
 
   if (dirty & DIRTY_TICK) {

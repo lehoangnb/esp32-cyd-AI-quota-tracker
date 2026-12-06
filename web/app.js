@@ -58,7 +58,7 @@ const L = {
   token: ['Access token', 'Access token'], account_id: ['ChatGPT Account ID', 'ChatGPT account ID'], interval: ['Chu kỳ lấy dữ liệu (phút)', 'Poll interval (minutes)'],
   sec_disp: ['Màn hình', 'Display'], brightness: ['Độ sáng', 'Brightness'], auto_dim: ['Tự giảm sáng ban đêm', 'Auto-dim at night'], night_b: ['Độ sáng ban đêm', 'Night brightness'],
   night_from: ['Từ', 'From'], night_to: ['Đến', 'To'], rotate: ['Tự động chuyển màn hình', 'Auto-rotate screens'], rotate_sec: ['Thời gian mỗi màn hình (giây)', 'Seconds per screen'],
-  flip: ['Lật màn hình 180°', 'Flip screen 180°'], tft_lang: ['Ngôn ngữ màn hình LCD', 'LCD language'], tft_theme: ['Giao diện màn hình', 'Screen theme'], dark: ['Tối', 'Dark'], light: ['Sáng', 'Light'],
+  flip: ['Lật màn hình 180°', 'Flip screen 180°'], tft_lang: ['Ngôn ngữ màn hình LCD', 'LCD language'], tft_theme: ['Giao diện màn hình', 'Screen theme'], dark: ['Tối', 'Dark'], light: ['Sáng', 'Light'], theme_auto: ['Tự động (sáng ban ngày)', 'Auto (light by day)'],
   sec_alert: ['Cảnh báo', 'Alerts'], warn: ['Ngưỡng cảnh báo', 'Warning at'], crit: ['Ngưỡng nguy hiểm', 'Critical at'], led: ['Báo bằng đèn LED RGB', 'RGB LED alerts'],
   save: ['Lưu cài đặt', 'Save settings'], revert: ['Hoàn tác', 'Revert'], unsaved: ['Có thay đổi chưa lưu', 'Unsaved changes'], saved: ['Đã lưu cài đặt ✓', 'Settings saved ✓'],
   save_fail: ['Lưu thất bại: {0}', 'Save failed: {0}'], cfg_fail: ['Không tải được cấu hình', 'Could not load configuration'],
