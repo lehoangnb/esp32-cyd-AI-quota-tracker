@@ -12,6 +12,17 @@ static const char* MASK    = "********";
 
 const AppConfig& config_get() { return g_config; }
 
+bool config_is_night() {
+  const DisplayCfg& d = g_config.display;
+  if (!d.auto_dim || !g_state.sys.time_synced || d.night_start == d.night_end) return false;
+  time_t t = time(nullptr);
+  struct tm lt;
+  localtime_r(&t, &lt);
+  const int h = lt.tm_hour;
+  return d.night_start > d.night_end ? (h >= d.night_start || h < d.night_end)
+                                     : (h >= d.night_start && h < d.night_end);
+}
+
 // ---------------- serialize ----------------
 
 static void put_secret(JsonObject o, const char* key, const String& v, bool mask) {

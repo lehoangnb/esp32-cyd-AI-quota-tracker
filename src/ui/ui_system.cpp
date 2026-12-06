@@ -46,10 +46,11 @@ void slider_cb(lv_event_t* e) {
   ui_set_text(W.bri_val, b);
   if (lv_event_get_code(e) == LV_EVENT_VALUE_CHANGED) {
     display_set_brightness((uint8_t)v);
-  } else {  // released: persist (main.cpp owns the auto-dim policy and re-reads the config)
+  } else {  // released: persist into the active slot (night inside the auto-dim window, else day);
+            // main.cpp owns the auto-dim policy and re-reads the config
     JsonDocument doc;
-    doc["display"]["brightness"] = v;
     state_lock();
+    doc["display"][config_is_night() ? "night_brightness" : "brightness"] = v;
     config_merge_json(doc.as<JsonVariantConst>());
     config_save();
     state_unlock();

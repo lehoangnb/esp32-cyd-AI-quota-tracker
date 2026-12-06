@@ -25,15 +25,7 @@ static void led_set(bool r, bool g, bool b) {
 static uint8_t target_brightness() {
   StateGuard g;
   const DisplayCfg& d = config_get().display;
-  uint8_t day = d.brightness;
-  if (!d.auto_dim || !g_state.sys.time_synced || d.night_start == d.night_end) return day;
-  time_t t = time(nullptr);
-  struct tm lt;
-  localtime_r(&t, &lt);
-  int h = lt.tm_hour;
-  bool night = d.night_start > d.night_end ? (h >= d.night_start || h < d.night_end)
-                                           : (h >= d.night_start && h < d.night_end);
-  return night ? d.night_brightness : day;
+  return config_is_night() ? d.night_brightness : d.brightness;
 }
 
 // LED: green < warn <= amber < crit <= red, by the highest known % among enabled providers.
