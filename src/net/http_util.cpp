@@ -27,19 +27,32 @@ void tls_pin(WiFiClientSecure& client, bool rsa) {
 }
 
 static int get_json(const char* url, const HttpHeader* hdrs, size_t nhdrs, JsonDocument& doc,
-                    const JsonDocument& filter, char* err, size_t errlen, bool rsa, bool& untrusted);
+                    const JsonDocument& filter, char* err, size_t errlen, bool rsa, int& tls);
 
+// HTTPC_ERROR_CONNECTION_REFUSED (-1) means the TCP connect or TLS handshake failed before the request
+// was sent (WiFi hiccup, SYN lost, peer RST). A GET is idempotent, so retry a couple of times here
+// instead of surfacing a transient error and waiting for the job backoff.
 int https_get_json(const char* url, const HttpHeader* hdrs, size_t nhdrs,
                    JsonDocument& doc, const JsonDocument& filter, char* err, size_t errlen) {
-  bool untrusted = false;
-  int code = get_json(url, hdrs, nhdrs, doc, filter, err, errlen, false, untrusted);
-  if (untrusted) code = get_json(url, hdrs, nhdrs, doc, filter, err, errlen, true, untrusted);
-  return code;
+  bool rsa = false;
+  for (int attempt = 1;;) {
+    int tls = 0;
+    int code = get_json(url, hdrs, nhdrs, doc, filter, err, errlen, rsa, tls);
+    if (tls == TLS_ERR_CERT) {
+      if (rsa) return code;
+      rsa = true;   // ECC roots rejected the chain: try the RSA bundle
+      continue;
+    }
+    if (code != HTTPC_ERROR_CONNECTION_REFUSED || attempt >= 3) return code;
+    log_w("GET connect failed (%s), retry %d", err, attempt);
+    attempt++;
+    vTaskDelay(pdMS_TO_TICKS(1500 * (attempt - 1)));
+  }
 }
 
 static int get_json(const char* url, const HttpHeader* hdrs, size_t nhdrs, JsonDocument& doc,
-                    const JsonDocument& filter, char* err, size_t errlen, bool rsa, bool& untrusted) {
-  untrusted = false;
+                    const JsonDocument& filter, char* err, size_t errlen, bool rsa, int& tls) {
+  tls = 0;
   err[0] = 0;
   if (!tls_heap_ready(3000)) {
     snprintf(err, errlen, "low memory (%u/%u)", (unsigned)tls_free(), (unsigned)tls_block());
@@ -64,9 +77,11 @@ static int get_json(const char* url, const HttpHeader* hdrs, size_t nhdrs, JsonD
   int code = http.GET();
   if (code != 200) {
     if (code < 0) {
-      char b[8]; int tls = client.lastError(b, sizeof(b));
-      if (tls == TLS_ERR_CERT) { untrusted = !rsa; snprintf(err, errlen, "TLS cert not trusted"); }
-      else if (tls) snprintf(err, errlen, "%s (tls -0x%04X)", HTTPClient::errorToString(code).c_str(), (unsigned)(-tls));
+      char b[8]; tls = client.lastError(b, sizeof(b));
+      if (tls == TLS_ERR_CERT) snprintf(err, errlen, "TLS cert not trusted");
+      // start_ssl_client() returns a bare -1 for socket/connect/select failures (no mbedTLS code)
+      else if (tls == -1) snprintf(err, errlen, "TCP connect failed");
+      else if (tls < 0) snprintf(err, errlen, "%s (tls -0x%04X)", HTTPClient::errorToString(code).c_str(), (unsigned)(-tls));
       else snprintf(err, errlen, "%s", HTTPClient::errorToString(code).c_str());
     }
     else snprintf(err, errlen, "HTTP %d", code);
