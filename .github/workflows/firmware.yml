@@ -1,0 +1,67 @@
+# Build the ESP32 CYD firmware (PlatformIO) for every board variant.
+# Artifacts: aiq-firmware-cyd35r.bin (resistive touch), aiq-firmware-cyd35c.bin (capacitive touch).
+# The .bin is the OTA app image (firmware.bin), the same file the WebUI/OTA flashes.
+name: firmware
+
+on:
+  push:
+    paths:
+      - "src/**"
+      - "include/**"
+      - "web/**"
+      - "tools/**"
+      - "platformio.ini"
+      - ".github/workflows/firmware.yml"
+  pull_request:
+    paths:
+      - "src/**"
+      - "include/**"
+      - "web/**"
+      - "tools/**"
+      - "platformio.ini"
+      - ".github/workflows/firmware.yml"
+  workflow_dispatch:
+  workflow_call:   # được release.yml gọi để lấy artifact firmware
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: firmware ${{ matrix.env }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        env: [cyd35r, cyd35c]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install PlatformIO
+        run: pip install platformio
+
+      - name: Cache PlatformIO packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-${{ matrix.env }}-${{ hashFiles('platformio.ini') }}
+          restore-keys: pio-${{ matrix.env }}-
+
+      - name: Build
+        run: pio run -e ${{ matrix.env }}
+
+      - name: Stage artifact
+        run: |
+          mkdir -p dist
+          cp .pio/build/${{ matrix.env }}/firmware.bin dist/aiq-firmware-${{ matrix.env }}.bin
+          ls -l dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aiq-firmware-${{ matrix.env }}
+          path: dist/aiq-firmware-${{ matrix.env }}.bin
+          if-no-files-found: error

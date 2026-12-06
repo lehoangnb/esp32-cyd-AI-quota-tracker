@@ -10,6 +10,7 @@ on:
   pull_request:
     paths: ["bridge/rust/**", ".github/workflows/bridge.yml"]
   workflow_dispatch:
+  workflow_call:   # được release.yml gọi để lấy artifact bridge
 
 permissions:
   contents: read

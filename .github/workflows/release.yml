@@ -1,0 +1,82 @@
+# Release: build firmware (cyd35r, cyd35c) + bridge (all platforms), then publish a GitHub Release.
+#   - Push a tag:     git tag v1.2.0 && git push origin v1.2.0
+#   - Or manually:    Actions → release → Run workflow → nhập tag (ví dụ v1.2.0)
+# Tag có dấu "-" (ví dụ v1.3.0-rc1) sẽ được đánh dấu là pre-release.
+# Chạy lại với cùng tag sẽ ghi đè file đính kèm (--clobber) và cập nhật ghi chú.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag cần release (ví dụ v1.2.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  firmware:
+    uses: ./.github/workflows/firmware.yml
+
+  bridge:
+    uses: ./.github/workflows/bridge.yml
+
+  release:
+    name: publish release
+    needs: [firmware, bridge]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+    steps:
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: aiq-*
+          merge-multiple: true
+          path: dist
+
+      - name: Drop single-arch macOS binaries (the universal one is shipped)
+        run: rm -f dist/aiq-bridge-macos-arm64 dist/aiq-bridge-macos-x64
+
+      - name: Write checksums and release notes
+        run: |
+          cd dist
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          cat > ../notes.md <<'EOF'
+          ## Tải về
+
+          **Firmware (ESP32-3248S035 / CYD 3.5")**
+          - `aiq-firmware-cyd35r.bin`: cảm ứng điện trở (XPT2046), mặc định
+          - `aiq-firmware-cyd35c.bin`: cảm ứng điện dung (GT911)
+          - Nạp qua WebUI/OTA (file `.bin` là app image)
+
+          **Bridge (aiq-bridge, đẩy quota Claude/Codex lên dashboard)**
+          - `aiq-bridge-windows-x64.exe`: Windows
+          - `aiq-bridge-macos-universal`: macOS (Apple Silicon + Intel)
+          - `aiq-bridge-linux-x64-tray` / `aiq-bridge-linux-x64`: Linux (tray / headless)
+          - `aiq-bridge-linux-x64-musl`: Linux tĩnh (headless, chạy mọi distro)
+
+          Kiểm tra toàn vẹn: `sha256sum -c SHA256SUMS.txt`
+          EOF
+
+      - name: Create or update the GitHub Release
+        working-directory: dist
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" ./* --clobber
+            gh release edit "$TAG" --notes-file ../notes.md
+          else
+            args=(--target "$GITHUB_SHA" --title "AIQ-Dash $TAG" --notes-file ../notes.md)
+            case "$TAG" in *-*) args+=(--prerelease) ;; esac
+            gh release create "$TAG" ./* "${args[@]}"
+          fi
+          gh release view "$TAG" --json url --jq .url
