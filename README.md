@@ -4,6 +4,33 @@ Firmware cho mạch **ESP32-3248S035** (CYD 3.5", ST7796 480x320): hiển thị 
 mức sử dụng **Claude Code** + **OpenAI Codex** (giới hạn 5 giờ, 7 ngày, Opus/Sonnet, credits),
 token theo ngày (Codex), thông tin gói cước (Claude), WebUI cấu hình song ngữ VI/EN.
 
+## Ảnh chụp
+
+**Màn hình TFT 480x320** (chụp trực tiếp từ GRAM của ST7796 trên board thật). Giao diện tối / sáng:
+
+| Tối | Sáng |
+|---|---|
+| ![TFT tổng quan - tối](docs/images/tft-dark-overview.png) | ![TFT tổng quan - sáng](docs/images/tft-light-overview.png) |
+| ![TFT Claude - tối](docs/images/tft-dark-claude.png) | ![TFT Claude - sáng](docs/images/tft-light-claude.png) |
+| ![TFT Codex - tối](docs/images/tft-dark-codex.png) | ![TFT Codex - sáng](docs/images/tft-light-codex.png) |
+| ![TFT thời tiết - tối](docs/images/tft-dark-weather.png) | ![TFT thời tiết - sáng](docs/images/tft-light-weather.png) |
+
+Chụp lại màn hình (board cắm USB, không reset board; cần `pip install pyserial pillow`):
+
+```bash
+python tools/screenshot.py --port COM7 --theme dark --prefix tft-dark --pages 0 1 2 3 --names overview claude codex weather
+python tools/screenshot.py --port COM7 --theme light --prefix tft-light --pages 0 1 2 3 --names overview claude codex weather --restore-theme auto
+```
+
+Firmware nhận lệnh serial (115200): `shot` — gửi ảnh RGB888 ở 921600 baud, `page <n>` — chuyển ngay sang trang n,
+`theme dark|light|auto` — đổi giao diện TFT tạm thời (không lưu, khởi động lại sẽ về cài đặt đã lưu).
+
+**WebUI — Tổng quan** (ảnh chụp từ `tools/mock_server.py`, dữ liệu giả lập). Giao diện tối / sáng:
+
+![WebUI tổng quan - tối](docs/images/webui-dark.jpg)
+
+![WebUI tổng quan - sáng](docs/images/webui-light.jpg)
+
 ## Build & nạp
 
 ```bash

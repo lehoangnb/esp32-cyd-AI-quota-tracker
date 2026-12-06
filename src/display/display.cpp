@@ -371,3 +371,29 @@ void display_init() {
   s_indev_drv.gesture_limit        = 40;
   lv_indev_drv_register(&s_indev_drv);
 }
+
+// ---------------------------------------------------------------------------------------------
+void display_screenshot_serial() {
+  if (!s_inited) return;
+  lgfx::rgb888_t* row = (lgfx::rgb888_t*)malloc(DISP_W * sizeof(lgfx::rgb888_t));
+  if (!row) return;
+  display_slide_abort();
+  lv_refr_now(NULL);                       // GRAM == what LVGL thinks is on screen
+  if (lcd.getStartCount()) lcd.endWrite();
+  const uint32_t baud = 921600;
+  Serial.printf("AIQSHOT %d %d %u\n", DISP_W, DISP_H, baud);
+  Serial.flush();
+  delay(50);
+  Serial.updateBaudRate(baud);
+  delay(300);                              // host switches its port speed meanwhile
+  for (int y = 0; y < DISP_H; y++) {
+    lcd.readRect(0, y, DISP_W, 1, row);
+    // ST7796 reads GRAM back in BGR order: swap so the host gets true RGB.
+    for (int x = 0; x < DISP_W; x++) { const uint8_t t = row[x].r; row[x].r = row[x].b; row[x].b = t; }
+    Serial.write((const uint8_t*)row, DISP_W * sizeof(lgfx::rgb888_t));
+  }
+  free(row);
+  Serial.flush();
+  delay(50);
+  Serial.updateBaudRate(115200);
+}

@@ -574,6 +574,9 @@ void ui_goto(uint8_t id, int dir, bool force) {
   }
 }
 
+uint8_t ui_page_count() { return s_page_n; }
+void ui_show_page(uint8_t index) { if (index < s_page_n) ui_goto(index, +1, true); }
+
 void ui_init() {
   theme_init();
   poll_state();

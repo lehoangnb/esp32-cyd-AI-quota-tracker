@@ -73,8 +73,33 @@ void setup() {
   Serial.printf("boot heap=%u maxblk=%u accounts=%u\n", ESP.getFreeHeap(), ESP.getMaxAllocHeap(), accounts);
 }
 
+// Serial dev commands (115200): "shot" dumps the screen (tools/screenshot.py), "page <n>" shows page n,
+// "theme dark|light|auto" switches the TFT theme until reboot.
+static void serial_cmd() {
+  static char buf[24];
+  static uint8_t n = 0;
+  while (Serial.available()) {
+    const char c = (char)Serial.read();
+    if (c != '\n' && c != '\r') { if (n < sizeof(buf) - 1) buf[n++] = c; continue; }
+    buf[n] = 0;
+    n = 0;
+    if (!strcmp(buf, "shot")) display_screenshot_serial();
+    else if (!strncmp(buf, "theme ", 6)) {   // RAM only (not saved): reboot restores the stored theme
+      JsonDocument doc;
+      doc["display"]["theme"] = buf + 6;
+      { StateGuard g; config_merge_json(doc.as<JsonVariantConst>()); }
+      Serial.printf("theme ok %s\n", buf + 6);
+    }
+    else if (!strncmp(buf, "page ", 5)) {
+      ui_show_page((uint8_t)atoi(buf + 5));
+      Serial.printf("page ok n=%u\n", ui_page_count());
+    }
+  }
+}
+
 void loop() {
   const uint32_t lv_idle = ui_loop();
+  serial_cmd();
 
   static uint32_t reboot_at = 0;
   bool reboot_requested; uint32_t config_rev;
