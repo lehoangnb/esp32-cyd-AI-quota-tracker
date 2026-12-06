@@ -255,9 +255,9 @@ void page_system_update(uint32_t dirty) {
       ui_set_text(W.pw_lbl, tr("Reset pwd", "Xoá mã"));
     }
     const uint32_t up = millis() / 1000;
-    char d[24];
+    char d[40];
     fmt_dur(d, sizeof(d), (int32_t)up);
-    ui_set_text(W.row[R_UPTIME], up < 60 ? "<1m" : d);
+    ui_set_text(W.row[R_UPTIME], d);
     snprintf(b, sizeof(b), tr("%u KB  (min %u KB)", "%u KB  (thấp nhất %u KB)"), (unsigned)(ESP.getFreeHeap() / 1024), (unsigned)(ESP.getMinFreeHeap() / 1024));
     ui_set_text(W.row[R_HEAP], b);
     lv_mem_monitor_t m;

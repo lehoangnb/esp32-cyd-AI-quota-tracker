@@ -153,7 +153,7 @@ void update_quota_card(QuotaCard& c, int slot, uint32_t dirty) {
 
   for (int i = 0; i < 2; i++) {
     const QuotaWindow* w = q ? (i ? &q->seven_day : &q->five_hour) : nullptr;
-    if (w && w->pct >= 0) fmt_reset(b, sizeof(b), w->reset);
+    if (w && w->pct >= 0) fmt_reset(b, sizeof(b), w->reset, true);
     else strlcpy(b, "--", sizeof(b));
     ui_set_text(c.reset[i], b);
   }
@@ -165,7 +165,7 @@ void update_quota_card(QuotaCard& c, int slot, uint32_t dirty) {
   else if (!q->ok && q->error[0]) {
     strlcpy(b, q->error, sizeof(b)); sc = C_CRIT; err = true;
   } else {
-    char ago[24]; fmt_ago(ago, sizeof(ago), q->updated);
+    char ago[40]; fmt_ago(ago, sizeof(ago), q->updated);
     snprintf(b, sizeof(b), tr("Updated %s", "Cập nhật %s"), ago);
     const uint32_t now = ui_now();
     sc = (now && q->updated && now - q->updated > 1800) ? C_WARN : C_OK;

@@ -75,9 +75,10 @@ void ui_chart_enable_thresholds(lv_obj_t* chart);                 // reads warn/
 // Time / formatting
 uint32_t ui_now();                                    // epoch s, 0 if clock not synced
 void fmt_pct(char* b, size_t n, float pct);           // "37%" | "--"
-void fmt_dur(char* b, size_t n, int32_t s);           // "2h 13m" | "4d 3h" | "45m" | "<1m"
-void fmt_reset(char* b, size_t n, uint32_t reset);    // "2h 13m" | "now" | "--"
-void fmt_ago(char* b, size_t n, uint32_t t);          // "just now" | "3m ago" | "never"
+// compact: short Vietnamese units for narrow labels ("3ng 22g", "4g 59p"); full: "3 ngày 22 giờ"
+void fmt_dur(char* b, size_t n, int32_t s, bool compact = false);           // "2h 13m" | "4d 3h" | "45m" | "<1m"
+void fmt_reset(char* b, size_t n, uint32_t reset, bool compact = false);    // "2h 13m" | "now" | "--"
+void fmt_ago(char* b, size_t n, uint32_t t, bool compact = false);          // "just now" | "3m ago" | "never"
 void fmt_temp(char* b, size_t n, float t);            // "25" | "--"
 void fmt_hhmm(char* b, size_t n, uint32_t t);         // local "06:12" | "--:--"
 const char* fmt_wday(uint32_t t);                     // local "Mon" | "---"

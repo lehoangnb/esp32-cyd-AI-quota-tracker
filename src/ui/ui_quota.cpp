@@ -329,9 +329,9 @@ void page_quota_update(uint32_t dirty) {
 
   // every tick: countdowns + status
   for (int i = 0; i < 2; i++) {
-    char d[24];
+    char d[40];
     if (en && w[i]->pct >= 0 && w[i]->reset) {
-      fmt_reset(d, sizeof(d), w[i]->reset);
+      fmt_reset(d, sizeof(d), w[i]->reset, true);
       snprintf(b, sizeof(b), tr("resets in %s", "đặt lại sau %s"), d);
     } else {
       snprintf(b, sizeof(b), tr("reset time unknown", "chưa rõ giờ đặt lại"));
@@ -343,7 +343,7 @@ void page_quota_update(uint32_t dirty) {
   else if (!q.updated && !q.error[0]) snprintf(b, sizeof(b), a.mode != MODE_PUSH ? tr("Waiting for first fetch", "Đang chờ lần tải đầu") : tr("Waiting for bridge push", "Đang chờ bridge gửi"));
   else if (!q.ok && q.error[0]) { snprintf(b, sizeof(b), LV_SYMBOL_WARNING " %s", q.error); err = true; }
   else {
-    char ago[24];
+    char ago[40];
     fmt_ago(ago, sizeof(ago), q.updated);
     snprintf(b, sizeof(b), tr("Updated %s", "Cập nhật %s"), ago);
   }

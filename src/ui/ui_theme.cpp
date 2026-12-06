@@ -447,29 +447,29 @@ void fmt_pct(char* b, size_t n, float pct) {
   else snprintf(b, n, "%d%%", (int)lroundf(pct > 999 ? 999 : pct));
 }
 
-void fmt_dur(char* b, size_t n, int32_t s) {
-  if (s < 60) { snprintf(b, n, "<1m"); return; }
+void fmt_dur(char* b, size_t n, int32_t s, bool compact) {
+  if (s < 60) { snprintf(b, n, "%s", tr("<1m", "<1 phút")); return; }
   int32_t m = s / 60, h = m / 60, d = h / 24;
-  if (d > 0) snprintf(b, n, tr("%ldd %ldh", "%ldng %ldh"), (long)d, (long)(h % 24));
-  else if (h > 0) snprintf(b, n, "%ldh %02ldm", (long)h, (long)(m % 60));
-  else snprintf(b, n, "%ldm", (long)m);
+  if (d > 0) snprintf(b, n, tr("%ldd %ldh", compact ? "%ldng %ldg" : "%ld ngày %ld giờ"), (long)d, (long)(h % 24));
+  else if (h > 0) snprintf(b, n, tr("%ldh %02ldm", compact ? "%ldg %02ldp" : "%ld giờ %02ld phút"), (long)h, (long)(m % 60));
+  else snprintf(b, n, tr("%ldm", "%ld phút"), (long)m);
 }
 
-void fmt_reset(char* b, size_t n, uint32_t reset) {
+void fmt_reset(char* b, size_t n, uint32_t reset, bool compact) {
   uint32_t now = ui_now();
   if (!reset || !now) { snprintf(b, n, "--"); return; }
   if (reset <= now) { snprintf(b, n, "%s", tr("now", "ngay")); return; }
-  fmt_dur(b, n, (int32_t)(reset - now));
+  fmt_dur(b, n, (int32_t)(reset - now), compact);
 }
 
-void fmt_ago(char* b, size_t n, uint32_t t) {
+void fmt_ago(char* b, size_t n, uint32_t t, bool compact) {
   uint32_t now = ui_now();
   if (!t) { snprintf(b, n, "%s", tr("never", "chưa có")); return; }
   if (!now || t < 1700000000UL) { snprintf(b, n, "--"); return; }   // pre-SNTP stamp
   int32_t d = (int32_t)(now - t);
   if (d < 45) { snprintf(b, n, "%s", tr("just now", "vừa xong")); return; }
-  char tmp[16];
-  fmt_dur(tmp, sizeof(tmp), d);
+  char tmp[32];
+  fmt_dur(tmp, sizeof(tmp), d, compact);
   snprintf(b, n, tr("%s ago", "%s trước"), tmp);
 }
 

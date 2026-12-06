@@ -138,6 +138,7 @@ void page_weather_build(lv_obj_t* scr) {
   }
   lv_obj_set_style_text_align(W.hours[0], LV_TEXT_ALIGN_LEFT, 0);
   lv_obj_set_x(W.hours[0], 12);
+  lv_obj_set_width(W.hours[0], 52);   // "Hiện tại" ~48 px; next hour label's text starts ~x68
   W.empty = ui_label(cc, FONT_12, C_MUTED, tr("No forecast yet", "Chưa có dự báo"));
   lv_obj_align(W.empty, LV_ALIGN_CENTER, 0, 4);
 
@@ -258,7 +259,7 @@ void page_weather_update(uint32_t dirty) {
     for (int i = 0; i < 5; i++) {
       const int idx = i * 23 / 4;   // 0, 5, 11, 17, 23
       if (idx < n && wx.hourly[idx].t) {
-        if (i == 0) strlcpy(b, tr("now", "nay"), sizeof(b));
+        if (i == 0) strlcpy(b, tr("now", "Hiện tại"), sizeof(b));
         else {
           char hm[8];
           fmt_hhmm(hm, sizeof(hm), wx.hourly[idx].t);
@@ -296,8 +297,8 @@ void page_weather_update(uint32_t dirty) {
       ui_set_text(W.upd, wx.error);
       ui_set_color(W.upd, ui_dim_color(C_CRIT, 210));
     } else {
-      char ago[24];
-      fmt_ago(ago, sizeof(ago), wx.updated);
+      char ago[40];
+      fmt_ago(ago, sizeof(ago), wx.updated, true);
       ui_set_text(W.upd, ago);
       ui_set_color(W.upd, C_MUTED);
     }
