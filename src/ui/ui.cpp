@@ -45,6 +45,9 @@ lv_obj_t* s_alert;
 lv_obj_t* s_dots_box;
 lv_obj_t* s_dots[UI_MAX_DOTS];
 lv_obj_t* s_page_number;
+lv_obj_t* s_lock;        // top-bar toggle: two opposite arrows (auto-rotate); slashed = page held
+lv_obj_t* s_lock_icon;
+lv_obj_t* s_lock_slash;
 
 lv_color_t page_color(const UiPage& p) {
   if (p.kind == PAGE_ACCOUNT)
@@ -238,6 +241,30 @@ void bar_long_press_cb(lv_event_t*) {
   ui_goto(page_index(PAGE_SYSTEM), +1);
 }
 
+// Auto-rotate toggle: loop symbol (two opposite arrows); locked adds a diagonal strike-through.
+void update_lock() {
+  const bool locked = !g_ui.cfg.rotate;   // mirrors display.rotate_screens (web UI "auto switch screens")
+  const lv_color_t c = locked ? C_WARN : C_DIM;
+  ui_set_color(s_lock_icon, c);
+  lv_obj_set_style_line_color(s_lock_slash, c, 0);
+  if (locked) lv_obj_clear_flag(s_lock_slash, LV_OBJ_FLAG_HIDDEN);
+  else lv_obj_add_flag(s_lock_slash, LV_OBJ_FLAG_HIDDEN);
+}
+
+// Toggles display.rotate_screens and persists it, same as the web UI setting.
+void lock_click_cb(lv_event_t*) {
+  const bool rotate = !g_ui.cfg.rotate;
+  g_ui.cfg.rotate = rotate;   // optimistic; ui_loop re-reads the config on the next poll
+  s_last_nav_ms = millis();   // restart the rotation timer
+  update_lock();
+  JsonDocument doc;
+  doc["display"]["rotate_screens"] = rotate;
+  state_lock();
+  config_merge_json(doc.as<JsonVariantConst>());
+  config_save();
+  state_unlock();
+}
+
 void build_overlay() {
   lv_obj_t* top = lv_layer_top();
 
@@ -258,6 +285,24 @@ void build_overlay() {
   lv_obj_set_pos(s_title, 160, 10);
   lv_obj_set_width(s_title, 244);
   lv_label_set_long_mode(s_title, LV_LABEL_LONG_DOT);
+
+  s_lock = lv_obj_create(s_bar);
+  lv_obj_remove_style_all(s_lock);
+  lv_obj_set_size(s_lock, 22, 20);
+  lv_obj_set_pos(s_lock, 300, 7);   // moved next to the page title by update_dots()
+  lv_obj_clear_flag(s_lock, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_add_flag(s_lock, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_set_ext_click_area(s_lock, 12);
+  lv_obj_add_event_cb(s_lock, lock_click_cb, LV_EVENT_CLICKED, NULL);
+  s_lock_icon = ui_label(s_lock, FONT_16, C_DIM, LV_SYMBOL_LOOP);
+  lv_obj_align(s_lock_icon, LV_ALIGN_CENTER, 0, 0);
+  static const lv_point_t slash_pts[2] = {{3, 1}, {19, 19}};
+  s_lock_slash = lv_line_create(s_lock);
+  lv_line_set_points(s_lock_slash, slash_pts, 2);
+  lv_obj_set_style_line_width(s_lock_slash, 2, 0);
+  lv_obj_set_style_line_rounded(s_lock_slash, true, 0);
+  lv_obj_clear_flag(s_lock_slash, LV_OBJ_FLAG_CLICKABLE);
+  update_lock();
 
   s_wifi = ui_label(s_bar, FONT_16, C_MUTED, LV_SYMBOL_WIFI);
   lv_obj_align(s_wifi, LV_ALIGN_TOP_RIGHT, -12, 8);
@@ -302,6 +347,7 @@ void restyle_overlay() {
   ui_set_color(s_city, C_DIM);
   ui_set_color(s_alert, C_WARN);
   ui_set_color(s_page_number, C_DIM);
+  update_lock();
 }
 
 void update_dots() {
@@ -346,6 +392,11 @@ void update_dots() {
   lv_obj_update_layout(s_title);
   ui_set_text(s_title, title);
   ui_set_color(s_title, page_color(p));
+  // Padlock sits right after the title text.
+  lv_point_t sz;
+  lv_txt_get_size(&sz, title, FONT_14, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+  const int tx = p.kind == PAGE_ACCOUNT ? 84 : 190;
+  lv_obj_set_pos(s_lock, LV_MIN(tx + sz.x + 12, p.kind == PAGE_ACCOUNT ? 390 : 300), 7);
 }
 
 void update_topbar() {
@@ -480,6 +531,8 @@ const char* ui_provider_name(Provider p) { return p == PROV_CLAUDE ? "Claude" : 
 
 void ui_request_calibration() { s_req_calibrate = true; }
 
+bool ui_page_locked() { return !g_ui.cfg.rotate; }
+
 void ui_goto(uint8_t id, int dir, bool force) {
   if (id >= s_page_n || (s_pages_pending && !force)) return;
   if (s_have_page && id == s_page && !force) return;
@@ -554,7 +607,7 @@ uint32_t ui_loop() {
     dirty |= DIRTY_TICK;
   }
 
-  if (dirty & DIRTY_CFG) display_set_flip(g_ui.cfg.flip);
+  if (dirty & DIRTY_CFG) { display_set_flip(g_ui.cfg.flip); update_lock(); }
   if (dirty & DIRTY_ACCLIST) s_pages_pending = true;
   // Never interrupt lv_scr_load_anim: its outgoing screen owns objects until auto-delete.
   if (s_pages_pending && (int32_t)(now - s_nav_lock_until) >= 0) {
@@ -590,7 +643,7 @@ uint32_t ui_loop() {
   }
   if (!s_pages_pending && s_pages[s_page].kind == PAGE_OVERVIEW) page_overview_loop();
 
-  // Auto-rotate (paused for 60 s after any touch, never in setup mode)
+  // Auto-rotate (paused for 60 s after any touch, never in setup mode, never when turned off)
   const UiCfg& c = g_ui.cfg;
   if (!s_pages_pending && c.rotate && c.rotate_sec >= 3 && !g_ui.sys.ap_mode && lv_disp_get_inactive_time(NULL) > 60000 &&
       now - s_last_nav_ms >= (uint32_t)c.rotate_sec * 1000u) {

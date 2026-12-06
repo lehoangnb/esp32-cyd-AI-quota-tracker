@@ -356,7 +356,7 @@ void page_overview_update(uint32_t dirty) {
 }
 
 void page_overview_loop() {
-  if (g_ui.cfg.acc_slide && W.count > 2 && !display_touch_recent(30000) &&
+  if (g_ui.cfg.acc_slide && W.count > 2 && !ui_page_locked() && !display_touch_recent(30000) &&
       millis() - W.last_slide >= (uint32_t)g_ui.cfg.acc_slide_sec * 1000u)
     slide_pair(+1);
 }
