@@ -66,6 +66,8 @@ struct AppConfig {
 void              config_load();                       // NVS -> g_config (defaults if absent)
 bool              config_save();                       // g_config -> NVS
 const AppConfig&  config_get();
+// True inside the auto-dim night window (auto_dim on, clock synced). Caller holds state_lock().
+bool              config_is_night();
 void              config_to_json(JsonDocument& doc, bool mask_secrets);
 // Merge partial JSON into config. "********" keeps existing secret. Returns true if wifi changed
 // (reboot needed). Rejection fills error with no changes. Bumps g_state.rev_config on success.
