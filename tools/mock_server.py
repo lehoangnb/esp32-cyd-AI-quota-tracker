@@ -9,7 +9,7 @@ Serves ../web/ and fake /api/* endpoints shaped exactly like docs/CONTRACT.md §
 --ap       pretend the device is in setup (open access point) mode
 --claude-pro  Claude without extra[] windows (Pro plan)
 --device-mode  start all accounts with device login and no session
---accounts N   serve 0..6 accounts (default 2; alternating Claude/Codex)
+--accounts N   serve 0..2 accounts (default 2; alternating Claude/Codex)
 
 Setup-token test values: sk-ant-oat01-no-profile and sk-ant-oat01-expired
 simulate the firmware's scope and 401 errors on its next usage fetch.
@@ -61,7 +61,7 @@ def first(provider):
     return next((a["id"] for a in CONFIG["accounts"] if a["provider"] == provider), None)
 PUSHED = {}
 LOGIN = {"password": "", "sessions": set()}
-PUBLIC_GET = ("/api/status", "/api/history", "/api/session")
+PUBLIC_GET = ("/api/status", "/api/detail", "/api/session")
 SCAN = {"calls": 0}
 AP_MODE = False
 OPTS = {"pro": False}
@@ -160,8 +160,8 @@ def merge_config(body):
     desired = None
     if "accounts" in body:
         entries = body.pop("accounts")
-        if not isinstance(entries, list) or len(entries) > 6:
-            raise ValueError("accounts must contain 0..6 entries")
+        if not isinstance(entries, list) or len(entries) > 2:
+            raise ValueError("too many accounts")
         desired = []
         reserved = {a["id"] for a in CONFIG["accounts"]}
         reserved.update(e.get("id") for e in entries if isinstance(e, dict) and isinstance(e.get("id"), str))
@@ -261,28 +261,16 @@ def quota(name, now):
     return q
 
 
-def history(name, now):
-    name = account(name)["provider"]
-    pts = []
-    end = int(now // 900) * 900
-    for i in range(96):
-        t = end - (95 - i) * 900
-        if name == "codex" and i < 60:
-            continue  # simulate device booted / no data for first hours
-        h = t / 3600
-        cyc = (h % 5) / 5
-        active = 0.35 + 0.65 * max(0.0, math.sin((h + 7 - 8) / 24 * 2 * math.pi))
-        if name == "claude":
-            p5 = min(100, cyc * 95 * active + 5 * math.sin(i / 7))
-            p7 = 22 + i / 95 * 12
-        else:
-            p5 = min(100, cyc * 45 * active)
-            p7 = 80 + (i - 60) / 35 * 11
-        if 50 <= i < 53:
-            pts.append([t, -1, -1])  # gap (bridge offline)
-            continue
-        pts.append([t, round(max(0, p5)), round(p7)])
-    return {"interval": 900, "points": pts}
+def detail(name, now):
+    end = int(now // 86400) * 86400
+    if account(name)["provider"] == "codex":
+        daily = [0 if i % 6 == 3 else int(abs(math.sin(i / 2.3)) * 3e7 + 2e5 * i) for i in range(30)]
+        return {"plan": None, "tokens": {"updated": int(now), "end": end, "lifetime": 2554760129,
+                                         "peak": 194353562, "streak": 4, "daily": daily}}
+    return {"tokens": None, "plan": {"updated": int(now), "since": end - 37 * 86400, "tier": "Pro", "status": "active",
+                                     "billing": "stripe_subscription", "extra_usage": False,
+                                     "sources": [{"name": "Claude Code", "share": 92}, {"name": "Chats", "share": 8},
+                                                 {"name": "Cowork", "share": 0}, {"name": "Other", "share": 0}]}}
 
 
 class H(SimpleHTTPRequestHandler):
@@ -376,7 +364,7 @@ class H(SimpleHTTPRequestHandler):
                 if name:
                     result[provider] = next(a for a in result["accounts"] if a["id"] == name)
             return self.send_json(result)
-        if u.path == "/api/history":
+        if u.path == "/api/detail":
             query = parse_qs(u.query, keep_blank_values=True)
             if "account" in query:
                 name = query["account"][0]
@@ -387,7 +375,7 @@ class H(SimpleHTTPRequestHandler):
                 name = first(p)
             if account(name) is None:
                 return self.send_json({"error": "unknown account"}, 404)
-            return self.send_json(history(name, now))
+            return self.send_json(detail(name, now))
         if u.path == "/api/config":
             return self.send_json(masked(CONFIG))
         if u.path == "/api/auth/status":
@@ -531,7 +519,7 @@ def main():
     ap.add_argument("--ap", action="store_true")
     ap.add_argument("--claude-pro", action="store_true")
     ap.add_argument("--device-mode", action="store_true")
-    ap.add_argument("--accounts", type=int, choices=range(7), default=2, help="number of accounts (0..6)")
+    ap.add_argument("--accounts", type=int, choices=range(3), default=2, help="number of accounts (0..2)")
     a = ap.parse_args()
     CONFIG["api_key"] = a.api_key
     AP_MODE = a.ap

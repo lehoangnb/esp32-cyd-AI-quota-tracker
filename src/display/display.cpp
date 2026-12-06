@@ -20,9 +20,8 @@
 #define DISP_W 480
 #define DISP_H 320
 #ifndef DISP_BUF_LINES
-#define DISP_BUF_LINES 16   // 2 x 15.4 KB, paid for by LV_MEM_SIZE 48 -> 32 KB. Fewer bands per frame:
-                            // every band re-runs style/text/mask setup for each object it crosses.
-                            // (20 lines starved mbedTLS of heap.)
+#define DISP_BUF_LINES 10   // 2 x 9.6 KB. 16 lines drew a little faster but left mbedTLS (now also
+                            // verifying certificates) too little heap.
 #endif
 
 static LGFX_CYD35          lcd;

@@ -40,7 +40,9 @@ class String : public std::string {
 inline size_t strlcpy(char* dst,const char* src,size_t n) { size_t len=strlen(src); if(n) { size_t count=std::min(len,n-1); memcpy(dst,src,count);dst[count]=0; } return len; }
 inline uint32_t fake_ms=10000;
 inline uint32_t millis() { return fake_ms; }
-struct ESPClass { unsigned getMaxAllocHeap() { return 100000; } };
+struct ESPClass { unsigned getMaxAllocHeap() { return 100000; } unsigned getFreeHeap() { return 100000; } };
+#define pdMS_TO_TICKS(ms) (ms)
+inline void vTaskDelay(unsigned) {}
 inline ESPClass ESP;
 #define log_i(...) ((void)0)
 #define log_w(...) ((void)0)
@@ -85,6 +87,14 @@ class HTTPClient {
  static String errorToString(int) { return "fake HTTP error"; }
 };
 ''',
+    "esp_heap_caps.h": r'''
+#pragma once
+#include <cstddef>
+#define MALLOC_CAP_8BIT 4
+#define MALLOC_CAP_INTERNAL 2048
+inline size_t heap_caps_get_free_size(unsigned) { return 100000; }
+inline size_t heap_caps_get_largest_free_block(unsigned) { return 100000; }
+''',
     "mbedtls/sha256.h": r'''
 #pragma once
 #include <cstdint>
@@ -113,7 +123,7 @@ class Preferences {
 ''',
     "WiFiClientSecure.h": r'''
 #pragma once
-class WiFiClientSecure { public: void setInsecure() {} };
+class WiFiClientSecure { public: void setInsecure() {} void setCACert(const char*) {} int lastError(char*,unsigned) { return 0; } };
 ''',
 }
 
@@ -122,6 +132,7 @@ CHECK = r'''
 #include "net/auth.h"
 #include "net/net.h"
 #include "net/fetchers.h"
+#include "net/http_util.h"
 #include <Preferences.h>
 #include <HTTPClient.h>
 #include <cassert>
@@ -148,11 +159,11 @@ int main() {
  assert(auth_credentials(1,access,upstream) && access=="rotated-access");
  assert(Preferences::data["aiqauth"]["claude"].find("rotated-refresh")!=std::string::npos);
  assert(Preferences::data["aiqauth"].count("codex")==0);
- // Histories/quota/auth follow IDs. Mask merge keeps the correct credential after reorder.
+ // Details/quota/auth follow IDs. Mask merge keeps the correct credential after reorder.
  g_state.acc[1].quota.five_hour.pct=37;
- g_state.acc[1].history.push(net_now(),37,12);
+ g_state.acc[1].tokens.lifetime=12;
  merge(R"({"accounts":[{"id":"claude","token":"secret-a"},{"id":"codex","token":"secret-b"},{"id":"work","provider":"claude"}]})");
- assert(g_state.acc[0].history.count==1 && g_state.acc[0].quota.five_hour.pct==37);
+ assert(g_state.acc[0].tokens.lifetime==12 && g_state.acc[0].quota.five_hour.pct==37);
  merge(R"({"accounts":[{"id":"codex","token":"********"},{"id":"work"},{"id":"claude","token":"********"}]})");
  assert(config_get().accounts[0].token=="secret-b");assert(config_get().accounts[2].token=="secret-a");
  // Single owner, login survives reorder, cancel restores the previous grant.
@@ -176,6 +187,24 @@ int main() {
  JsonDocument push;deserializeJson(push,R"({"provider":"claude","five_hour":{"pct":17}})");char err[64];
  assert(net_apply_push(push.as<JsonVariantConst>(),err,sizeof(err)));assert(g_state.acc[0].quota.five_hour.pct==17);
  deserializeJson(push,R"({"account":"missing"})");assert(!net_apply_push(push.as<JsonVariantConst>(),err,sizeof(err)) && !strcmp(err,"unknown account"));
+ // Pushed details: daily tokens are right-aligned, plan fields merge.
+ deserializeJson(push,R"({"account":"claude","tokens":{"end":1799971200,"lifetime":5000000000,"peak":9,"streak":2,"daily":[7,9]},"plan_info":{"tier":"Pro","extra_usage":false,"sources":[{"name":"Claude Code","share":100}]}})");
+ assert(net_apply_push(push.as<JsonVariantConst>(),err,sizeof(err)));
+ {const AccountState& a=g_state.acc[account_find("claude")];
+  assert(a.tokens.lifetime==5000000000ULL && a.tokens.daily[USAGE_DAYS-1]==9 && a.tokens.daily[USAGE_DAYS-2]==7 && a.tokens.daily[0]==0);
+  assert(!strcmp(a.plan.tier,"Pro") && a.plan.extra_usage==0 && a.plan.src_n==1 && a.plan.src[0].share==100);}
+ // Fetched details: Codex daily buckets and Claude subscription.
+ merge(R"({"accounts":[{"id":"x9","provider":"codex","mode":"direct","token":"t"},{"id":"c9","provider":"claude","mode":"direct","token":"t"}]})");
+ http_response=R"({"rate_limit":{"primary_window":{"used_percent":1}},"stats":{"lifetime_tokens":2554760129,"daily_usage_buckets":[{"start_date":"2026-12-02","tokens":5},{"start_date":"2026-12-04","tokens":8},{"start_date":"2026-01-01","tokens":99}]},"metadata":{"stats_as_of":"2026-12-04"}})";
+ assert(account_fetch(0));
+ {const TokenStats& t=g_state.acc[0].tokens;
+  assert(t.lifetime==2554760129ULL && t.end==parse_iso8601("2026-12-04") && t.daily[USAGE_DAYS-1]==8 && t.daily[USAGE_DAYS-3]==5 && t.daily[0]==0);}
+ http_response=R"({"five_hour":{"utilization":1},"seven_day_breakdown":{"rows":[{"display_name":"Claude Code","percent":100}]},"organization":{"organization_type":"claude_max","rate_limit_tier":"default_claude_max_20x","subscription_status":"active"}})";
+ assert(account_fetch(1));
+ {const PlanInfo& p=g_state.acc[1].plan;
+  assert(!strcmp(p.tier,"Max 20x") && !strcmp(p.status,"active") && p.src_n==1 && !strcmp(g_state.acc[1].quota.plan,"max"));}
+ merge(R"({"accounts":[{"id":"claude","provider":"claude","mode":"device"},{"id":"codex","provider":"codex"},{"id":"work","provider":"claude"}]})");
+ Preferences::data["aiqauth"]["claude"]=R"({"access":"a2","refresh":"r2","expires":1800009999,"method":1})";auth_init();
  // Logout during refresh cannot resurrect a grant, even if the same slot/id is reused.
  merge(R"({"accounts":[{"id":"claude","mode":"device"},{"id":"codex"},{"id":"work"}]})");
  http_response=R"({"access_token":"should-drop","refresh_token":"should-drop","expires_in":3600})";
@@ -199,6 +228,26 @@ int main() {
 '''
 
 
+# The shipped limit (no -DMAX_ACCOUNTS): a config saved with more accounts keeps WiFi and the first two.
+LIMIT = r'''
+#include "config.h"
+#include <Preferences.h>
+#include <cassert>
+#include <iostream>
+uint32_t net_now() { return 1800000000; }
+int main() {
+ static_assert(MAX_ACCOUNTS==2,"shipped account limit");
+ state_init();
+ Preferences::data["aiq"]["cfg"]=R"({"wifi":{"ssid":"home","pass":"p"},"accounts":[{"id":"claude","provider":"claude"},{"id":"codex","provider":"codex"},{"id":"work","provider":"claude"}]})";
+ config_load();
+ assert(config_get().account_n==2 && account_find("codex")==1 && account_find("work")==-1 && config_get().wifi_ssid=="home");
+ JsonDocument d;String err;deserializeJson(d,R"({"accounts":[{"provider":"claude"},{"provider":"claude"},{"provider":"codex"}]})");
+ config_merge_json(d.as<JsonVariantConst>(),&err);assert(!err.empty() && config_get().account_n==2);
+ std::cout<<"PASS: two-account limit and oversized stored config\n";
+}
+'''
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cxx", default="g++")
@@ -215,15 +264,15 @@ def main():
         target = build / "stubs" / name
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(source, encoding="utf-8")
-    (build / "check.cpp").write_text(CHECK, encoding="utf-8")
     sources = ["app_state.cpp", "config.cpp", "net/auth.cpp", "net/quota.cpp", "net/http_util.cpp"]
-    executable = build / "check.exe"
-    subprocess.run([cxx, "-std=c++17", "-O1", "-I" + str(build / "stubs"),
-                    "-I" + str(repo / "src"), "-I" + str(arduinojson),
-                    *[str(repo / "src" / s) for s in sources], str(build / "check.cpp"),
-                    "-o", str(executable)], check=True, cwd=repo)
-    subprocess.run([str(executable)], check=True, cwd=repo)
-
+    for name, code, flags in (("check", CHECK, ["-DMAX_ACCOUNTS=6"]), ("limit", LIMIT, [])):
+        (build / f"{name}.cpp").write_text(code, encoding="utf-8")
+        executable = build / f"{name}.exe"
+        subprocess.run([cxx, "-std=c++17", "-O1", *flags, "-I" + str(build / "stubs"),
+                        "-I" + str(repo / "src"), "-I" + str(arduinojson),
+                        *[str(repo / "src" / s) for s in sources], str(build / f"{name}.cpp"),
+                        "-o", str(executable)], check=True, cwd=repo)
+        subprocess.run([str(executable)], check=True, cwd=repo)
 
 if __name__ == "__main__":
     main()

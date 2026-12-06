@@ -39,8 +39,8 @@ class AccountsAPI(unittest.TestCase):
         code, value = self.request("POST", "/api/config", {"accounts": entries})
         self.assertEqual(code, 200, value)
 
-    def test_zero_one_three_six_accounts(self):
-        for count in (0, 1, 3, 6):
+    def test_zero_one_two_accounts(self):
+        for count in (0, 1, 2):
             self.configure([dict(id=f"a{i}", provider="claude" if i % 2 == 0 else "codex", label=f"A{i}")
                             for i in range(count)])
             code, status = self.request("GET", "/api/status", session=False)
@@ -54,12 +54,12 @@ class AccountsAPI(unittest.TestCase):
             for a in status["accounts"]:
                 self.assertTrue({"id", "provider", "label", "enabled", "mode", "ok", "updated", "error",
                                  "plan", "five_hour", "seven_day", "extra", "auth", "interval_min"} <= a.keys())
-                code, history = self.request("GET", "/api/history?account=" + a["id"], session=False)
+                code, detail = self.request("GET", "/api/detail?account=" + a["id"], session=False)
                 self.assertEqual(code, 200)
-                self.assertEqual(history["interval"], 900)
-                self.assertLessEqual(len(history["points"]), 96)
-                self.assertTrue(all(b[0] - a[0] == history["interval"]
-                                    for a, b in zip(history["points"], history["points"][1:])))
+                if a["provider"] == "codex":
+                    self.assertEqual(len(detail["tokens"]["daily"]), 30)
+                else:
+                    self.assertLessEqual(len(detail["plan"]["sources"]), 4)
 
     def test_mask_and_legacy_merge_follow_reordered_first_account(self):
         self.configure([dict(id="a", provider="claude", token="secret-a"), dict(id="b", provider="claude", token="secret-b")])
@@ -84,7 +84,7 @@ class AccountsAPI(unittest.TestCase):
             [dict(id="a", provider="claude", label="a\0b")],
             [dict(id="a", provider="claude", label="non-ascii \u00e9")],
             [dict(id="a", provider="claude", label="x" * 17)],
-            [dict(provider="claude") for _ in range(7)],
+            [dict(provider="claude") for _ in range(3)],
             None,
         ]
         for entries in invalid:
@@ -92,15 +92,13 @@ class AccountsAPI(unittest.TestCase):
             self.assertEqual(code, 400)
             self.assertEqual(self.m.CONFIG, before)
 
-    def test_generated_ids_reserve_explicit_ids_and_replace_six(self):
-        self.configure([dict(provider="claude"), dict(id="c1", provider="claude"), dict(provider="codex")])
-        ids = [a["id"] for a in self.m.CONFIG["accounts"]]
-        self.assertEqual(ids, ["c2", "c1", "x1"])
-        self.configure([dict(id=f"a{i}", provider="claude") for i in range(6)])
-        self.configure([dict(id=f"b{i}", provider="codex") for i in range(6)])
-        self.assertEqual(set(self.m.AUTH), {f"b{i}" for i in range(6)})
+    def test_generated_ids_reserve_explicit_ids_and_replace_all(self):
+        self.configure([dict(provider="claude"), dict(id="c1", provider="claude")])
+        self.assertEqual([a["id"] for a in self.m.CONFIG["accounts"]], ["c2", "c1"])
+        self.configure([dict(id=f"b{i}", provider="codex") for i in range(2)])
+        self.assertEqual(set(self.m.AUTH), {"b0", "b1"})
 
-    def test_push_routes_and_history_selectors(self):
+    def test_push_routes_and_detail_selectors(self):
         self.configure([dict(id="work", provider="claude"), dict(id="home", provider="claude")])
         self.assertEqual(self.request("POST", "/api/push", {"account": "home", "plan": "home-plan"})[0], 200)
         self.assertEqual(self.request("POST", "/api/push", {"provider": "claude", "plan": "first-plan"})[0], 200)
@@ -109,9 +107,9 @@ class AccountsAPI(unittest.TestCase):
         self.assertEqual(self.request("POST", "/api/push", {"provider": "codex"})[0], 404)
         _, status = self.request("GET", "/api/status")
         self.assertEqual([a["plan"] for a in status["accounts"]], ["first-plan", "home-plan"])
-        self.assertEqual(self.request("GET", "/api/history?account=home")[0], 200)
-        self.assertEqual(self.request("GET", "/api/history?provider=claude")[0], 200)
-        self.assertEqual(self.request("GET", "/api/history?account=missing")[0], 404)
+        self.assertEqual(self.request("GET", "/api/detail?account=home")[0], 200)
+        self.assertEqual(self.request("GET", "/api/detail?provider=claude")[0], 200)
+        self.assertEqual(self.request("GET", "/api/detail?account=missing")[0], 404)
 
     def test_single_login_cancel_aliases_and_removal(self):
         self.configure([dict(id="work", provider="claude"), dict(id="home", provider="codex")])
@@ -147,21 +145,21 @@ class AccountsAPI(unittest.TestCase):
         _, config = self.request("GET", "/api/config")
         work, home = config["accounts"]
         self.assertEqual(work["token"], "********")
-        entries = [home, dict(work, label="Renamed", enabled=False), dict(provider="claude", label="Extra")]
+        entries = [home, dict(work, label="Renamed", enabled=False)]
         code, _ = self.request("POST", "/api/config", {"accounts": entries, "display": {"acc_slide": False, "acc_slide_sec": 60}})
         self.assertEqual(code, 200)
         _, saved = self.request("GET", "/api/config")
-        self.assertEqual([a["label"] for a in saved["accounts"]], ["Home", "Renamed", "Extra"])
+        self.assertEqual([a["label"] for a in saved["accounts"]], ["Home", "Renamed"])
         self.assertEqual(self.m.account(work["id"])["token"], "secret")
         self.assertFalse(saved["accounts"][1]["enabled"])
         self.assertEqual(saved["accounts"][1]["interval_min"], 1440)
         self.assertFalse(saved["display"]["acc_slide"])
         self.assertEqual(saved["display"]["acc_slide_sec"], 60)
-        self.configure(saved["accounts"][:1])
-        self.assertEqual(self.request("GET", "/api/history?account=" + work["id"])[0], 404)
+        self.configure([saved["accounts"][0], dict(provider="claude", label="Extra")])
+        self.assertEqual(self.request("GET", "/api/detail?account=" + work["id"])[0], 404)
 
     def test_account_login_methods_conflict_cancel_restore_and_errors(self):
-        self.configure([dict(id="work", provider="claude"), dict(id="other", provider="claude"), dict(id="home", provider="codex")])
+        self.configure([dict(id="work", provider="claude"), dict(id="other", provider="claude")])
         self.assertEqual(self.request("POST", "/api/auth/token?account=work", {"token": "sk-ant-oat01-test"})[0], 200)
         before = copy.deepcopy(self.m.AUTH["work"])
         self.assertEqual(self.request("POST", "/api/auth/start?account=work")[0], 200)
@@ -178,6 +176,7 @@ class AccountsAPI(unittest.TestCase):
         self.assertEqual(auth["accounts"]["other"]["state"], "ok")
         self.assertEqual(auth["accounts"]["work"]["state"], "ok")
         self.assertIsNone(auth["login"]["account"])
+        self.configure([dict(id="work"), dict(id="home", provider="codex")])
         self.assertEqual(self.request("POST", "/api/auth/start?account=home")[0], 200)
         self.m.AUTH_TIMERS["home"]["start"] -= 2
         _, auth = self.request("GET", "/api/auth/status")

@@ -10,4 +10,3 @@ bool account_fetch(int slot);
 
 // Shared helpers (fetchers.cpp / push.cpp)
 void quota_set_error(int slot, const char* err);          // ok=false, keeps last values
-void history_sample_all(uint32_t now);                       // 5-min sampler, see net_task

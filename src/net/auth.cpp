@@ -10,6 +10,7 @@
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 #include <esp_system.h>
+#include <esp_heap_caps.h>
 #include <utility>
 
 namespace {
@@ -101,12 +102,13 @@ bool erase(int p) {
 // HTTP/1.0 avoids chunk framing; whitelist response fields and never log response bodies.
 // Diagnostics for the last failed transport (shown in the WebUI error, never secrets).
 int s_tls_err = 0; uint32_t s_heap_free = 0, s_heap_blk = 0;
-int post(const char* url, String& body, bool form, JsonDocument& doc) {
+int post_once(const char* url, String& body, bool form, JsonDocument& doc, bool rsa) {
   bool ready=tls_heap_ready(5000);
-  s_tls_err=0; s_heap_free=ESP.getFreeHeap(); s_heap_blk=ESP.getMaxAllocHeap();
+  s_tls_err=0; s_heap_free=heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT);
+  s_heap_blk=heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT);
   if(!ready) return -100;
   WiFiClientSecure client;
-  client.setInsecure(); // existing project TLS policy; see USAGE_APIS §7 security limitation
+  tls_pin(client,rsa);   // tokens travel here: verified against the pinned roots
   HTTPClient http; http.useHTTP10(true); http.setReuse(false);
   http.setConnectTimeout(10000); http.setTimeout(15000);
   if(!http.begin(client,url)) return -1;
@@ -122,6 +124,18 @@ int post(const char* url, String& body, bool form, JsonDocument& doc) {
     if(e && status>=200 && status<300) status=-101;
   }
   http.end(); return status;
+}
+// Status -1 means the connection (TCP or handshake) failed before anything was sent, so repeating it
+// is safe even for single-use codes and rotating refresh tokens. Other errors are never repeated.
+int post(const char* url, String& body, bool form, JsonDocument& doc) {
+  bool rsa=false;
+  for(int attempt=1;;) {
+    int status=post_once(url,body,form,doc,rsa);
+    if(status!=-1) return status;
+    if(s_tls_err==TLS_ERR_CERT) { if(rsa) return status; rsa=true; continue; }
+    if(attempt++>=3) return status;
+    vTaskDelay(pdMS_TO_TICKS(1500));
+  }
 }
 int post_json(const char* url, JsonDocument& request, JsonDocument& response) {
   String body; serializeJson(request,body); request.clear();
@@ -178,6 +192,7 @@ bool token_result(int p,uint32_t gen,int status,JsonDocument& d,bool refresh) {
   else {
     char e[48];
     if(status==-100) snprintf(e,sizeof(e),"low memory %uk/%uk, retry",(unsigned)(s_heap_free/1024),(unsigned)(s_heap_blk/1024));
+    else if(status<0 && s_tls_err==TLS_ERR_CERT) strlcpy(e,"TLS cert not trusted",sizeof(e));
     else if(status<0) snprintf(e,sizeof(e),"OAuth net %d tls -0x%04X heap %uk/%uk",status,
                           (unsigned)(-s_tls_err),(unsigned)(s_heap_free/1024),(unsigned)(s_heap_blk/1024));
     else snprintf(e,sizeof(e),"OAuth HTTP %d",status);
@@ -207,7 +222,8 @@ void codex_start(int p,uint32_t gen) {
 void codex_poll(int p,uint32_t gen, const String& id, const String& code) {
   JsonDocument req,d; req["device_auth_id"]=id; req["user_code"]=code;
   int status=post_json(oauth::CODEX_POLL,req,d);
-  if(status==403 || status==404 || status==429) {
+  // Transport / low-memory failures keep the code on screen and poll again until it expires.
+  if(status==403 || status==404 || status==429 || (status<0 && status!=-101 && s_tls_err!=TLS_ERR_CERT)) {
     StateGuard g;
     if(current(p,gen)) {
       if(status==429) s_login.interval=min(oauth::LOGIN_TTL_S*1000UL,(unsigned long)s_login.interval+5000UL);

@@ -1,4 +1,5 @@
-// Pages 2/3 — Claude / Codex detail: two big gauges, extra limits, 24 h history chart. W2.
+// Pages 2/3 — Claude / Codex detail: two big gauges, extra limits, then a detail card:
+// Codex = tokens per day (last 30), Claude = subscription and 7-day usage by surface. W2.
 #include "ui_internal.h"
 #include "ui_theme.h"
 #include "ui_auth.h"
@@ -8,9 +9,10 @@
 namespace {
 // Exactly two sets: incoming and outgoing screens, independent of provider/account count.
 // Navigation is locked until the outgoing screen is deleted, so toggling is safe.
-lv_coord_t s_y5[2][CHART_PTS];
-lv_coord_t s_y7[2][CHART_PTS];
+lv_coord_t s_bars[2][USAGE_DAYS];
 uint8_t s_buffer = 0;
+
+constexpr int PLAN_ROWS = 5;
 
 struct QuotaWidgets {
   uint8_t slot;
@@ -23,29 +25,185 @@ struct QuotaWidgets {
   lv_obj_t* ex_val[QUOTA_EXTRA_N];
   lv_obj_t* ex_bar[QUOTA_EXTRA_N];
   lv_obj_t* ex_none;
-  lv_obj_t* chart;
-  lv_chart_series_t* s5;
-  lv_chart_series_t* s7;
-  lv_obj_t* chart_empty;
+  union {
+    struct { lv_obj_t* chart; lv_chart_series_t* series; lv_obj_t *sum, *ymax, *xfrom, *xto; } tk;
+    struct {
+      lv_obj_t* val[PLAN_ROWS];
+      lv_obj_t *src_name[PLAN_SRC_N], *src_val[PLAN_SRC_N], *src_bar[PLAN_SRC_N];
+    } pl;
+  };
+  lv_obj_t* empty;
   lv_obj_t* status;
   UiAuthPanel auth;
 };
 QuotaWidgets& W = ui_widgets<QuotaWidgets>();
 
 lv_color_t accent(Provider p) { return p == PROV_CLAUDE ? C_CLAUDE : C_CODEX; }
-lv_color_t accent7(Provider p) { return lv_color_mix(lv_color_white(), accent(p), 115); }
 
-void legend(lv_obj_t* parent, lv_coord_t x, lv_coord_t y, lv_color_t c, const char* txt) {
-  lv_obj_t* sw = lv_obj_create(parent);
-  lv_obj_remove_style_all(sw);
-  lv_obj_set_size(sw, 14, 3);
-  lv_obj_set_style_radius(sw, 2, 0);
-  lv_obj_set_style_bg_opa(sw, LV_OPA_COVER, 0);
-  lv_obj_set_style_bg_color(sw, c, 0);
-  lv_obj_clear_flag(sw, LV_OBJ_FLAG_CLICKABLE);
-  lv_obj_set_pos(sw, x, y + 7);
-  lv_obj_t* l = ui_label(parent, FONT_12, C_DIM, txt);
-  lv_obj_set_pos(l, x + 18, y);
+// 2554760129 -> "2.55B", 13017922 -> "13.0M", 285612 -> "286K"
+void fmt_tokens(char* b, size_t n, uint64_t v) {
+  if (v >= 1000000000ULL) snprintf(b, n, "%.2fB", v / 1e9);
+  else if (v >= 1000000ULL) snprintf(b, n, "%.1fM", v / 1e6);
+  else if (v >= 1000ULL) snprintf(b, n, "%.0fK", v / 1e3);
+  else snprintf(b, n, "%u", (unsigned)v);
+}
+
+void fmt_day(char* b, size_t n, uint32_t utc_midnight) {   // dd/mm of a UTC day bucket
+  time_t t = utc_midnight;
+  struct tm tm;
+  gmtime_r(&t, &tm);
+  snprintf(b, n, "%02d/%02d", tm.tm_mday, tm.tm_mon + 1);
+}
+
+void tokens_build(lv_obj_t* cc, lv_color_t ac) {
+  lv_obj_t* h = ui_label(cc, FONT_14, C_TEXT, tr("Tokens, 30 days", "Token 30 ngày"));
+  lv_obj_set_pos(h, 12, 6);
+  W.tk.sum = ui_label(cc, FONT_12, C_DIM, "");
+  lv_obj_set_pos(W.tk.sum, 12, 27);
+  W.tk.ymax = ui_label(cc, FONT_12, C_MUTED, "");
+  lv_obj_set_width(W.tk.ymax, 44);
+  lv_obj_set_style_text_align(W.tk.ymax, LV_TEXT_ALIGN_RIGHT, 0);
+  lv_obj_set_pos(W.tk.ymax, 2, 43);
+  lv_obj_t* zero = ui_label(cc, FONT_12, C_MUTED, "0");
+  lv_obj_set_width(zero, 44);
+  lv_obj_set_style_text_align(zero, LV_TEXT_ALIGN_RIGHT, 0);
+  lv_obj_set_pos(zero, 2, 99);
+
+  W.tk.chart = lv_chart_create(cc);
+  ui_chart_style_line(W.tk.chart);
+  lv_obj_set_pos(W.tk.chart, 52, 49);
+  lv_obj_set_size(W.tk.chart, 400, 60);
+  lv_chart_set_type(W.tk.chart, LV_CHART_TYPE_BAR);
+  lv_obj_set_style_pad_column(W.tk.chart, 3, LV_PART_MAIN);   // gap between days
+  lv_obj_set_style_radius(W.tk.chart, 2, LV_PART_ITEMS);
+  lv_chart_set_point_count(W.tk.chart, USAGE_DAYS);
+  lv_chart_set_range(W.tk.chart, LV_CHART_AXIS_PRIMARY_Y, 0, 1000);
+  lv_chart_set_div_line_count(W.tk.chart, 3, 0);
+  W.tk.series = lv_chart_add_series(W.tk.chart, ac, LV_CHART_AXIS_PRIMARY_Y);
+  for (int i = 0; i < USAGE_DAYS; i++) s_bars[W.buffer][i] = LV_CHART_POINT_NONE;
+  lv_chart_set_ext_y_array(W.tk.chart, W.tk.series, s_bars[W.buffer]);
+
+  W.tk.xfrom = ui_label(cc, FONT_12, C_MUTED, "");
+  lv_obj_set_pos(W.tk.xfrom, 52, 113);
+  W.tk.xto = ui_label(cc, FONT_12, C_MUTED, "");
+  lv_obj_set_width(W.tk.xto, 60);
+  lv_obj_set_style_text_align(W.tk.xto, LV_TEXT_ALIGN_RIGHT, 0);
+  lv_obj_set_pos(W.tk.xto, 392, 113);
+
+  W.empty = ui_label(cc, FONT_12, C_MUTED, tr("No token data yet", "Chưa có dữ liệu token"));
+  lv_obj_align(W.empty, LV_ALIGN_TOP_MID, 20, 70);
+}
+
+void tokens_update(const TokenStats& t, bool en) {
+  const bool has = en && t.updated;
+  uint32_t top = 0;
+  uint64_t total = 0;
+  for (int i = 0; i < USAGE_DAYS; i++) {
+    total += t.daily[i];
+    if (t.daily[i] > top) top = t.daily[i];
+  }
+  for (int i = 0; i < USAGE_DAYS; i++) {
+    lv_coord_t y = LV_CHART_POINT_NONE;
+    if (has && t.daily[i]) {
+      y = (lv_coord_t)((uint64_t)t.daily[i] * 1000 / top);
+      if (y < 25) y = 25;   // keep small days visible
+    }
+    s_bars[W.buffer][i] = y;
+  }
+  lv_chart_refresh(W.tk.chart);
+
+  char sum[112] = "", ymax[12] = "", from[8] = "", to[8] = "";
+  if (has) {
+    char last[12], month[12], life[12], day[8] = "--";
+    // The server's "as of" date may not have a bucket yet: report the newest day that has tokens.
+    int newest = USAGE_DAYS - 1;
+    while (newest > 0 && !t.daily[newest]) --newest;
+    fmt_tokens(last, sizeof(last), t.daily[newest]);
+    fmt_tokens(month, sizeof(month), total);
+    fmt_tokens(life, sizeof(life), t.lifetime);
+    if (t.end) {
+      fmt_day(day, sizeof(day), t.end - (USAGE_DAYS - 1 - newest) * 86400UL);
+      fmt_day(from, sizeof(from), t.end - (USAGE_DAYS - 1) * 86400UL);
+      fmt_day(to, sizeof(to), t.end);
+    }
+    if (top) fmt_tokens(ymax, sizeof(ymax), top);
+    snprintf(sum, sizeof(sum), tr("%s: %s   30d: %s   All: %s   Streak: %ud", "%s: %s   30 ngày: %s   Tổng: %s   Chuỗi: %u ngày"),
+             day, last, month, life, (unsigned)t.streak);
+  }
+  ui_set_text(W.tk.sum, sum);
+  ui_set_text(W.tk.ymax, ymax);
+  ui_set_text(W.tk.xfrom, from);
+  ui_set_text(W.tk.xto, to);
+  if (has) lv_obj_add_flag(W.empty, LV_OBJ_FLAG_HIDDEN);
+  else lv_obj_clear_flag(W.empty, LV_OBJ_FLAG_HIDDEN);
+}
+
+void plan_build(lv_obj_t* cc, lv_color_t ac) {
+  lv_obj_t* h = ui_label(cc, FONT_14, C_TEXT, tr("Subscription", "Gói cước"));
+  lv_obj_set_pos(h, 12, 6);
+  const char* const CAP[PLAN_ROWS] = {tr("Plan", "Gói"), tr("Status", "Trạng thái"), tr("Since", "Đăng ký từ"),
+                                      tr("Billing", "Thanh toán"), tr("Extra usage", "Dùng thêm")};
+  for (int i = 0; i < PLAN_ROWS; i++) {
+    const lv_coord_t y = 31 + i * 19;
+    lv_obj_t* c = ui_label(cc, FONT_12, C_DIM, CAP[i]);
+    lv_obj_set_pos(c, 12, y);
+    W.pl.val[i] = ui_label(cc, FONT_12, C_TEXT, "--");
+    lv_obj_set_width(W.pl.val[i], 124);
+    lv_label_set_long_mode(W.pl.val[i], LV_LABEL_LONG_DOT);
+    lv_obj_set_pos(W.pl.val[i], 94, y);
+  }
+  lv_obj_t* s = ui_label(cc, FONT_12, C_DIM, tr("7-day usage by source", "7 ngày theo nguồn"));
+  lv_obj_set_pos(s, 236, 27);
+  for (int i = 0; i < PLAN_SRC_N; i++) {
+    const lv_coord_t y = 45 + i * 21;
+    W.pl.src_name[i] = ui_label(cc, FONT_12, C_TEXT, "");
+    lv_obj_set_pos(W.pl.src_name[i], 236, y);
+    W.pl.src_val[i] = ui_label(cc, FONT_12, C_TEXT, "");
+    lv_obj_set_width(W.pl.src_val[i], 48);
+    lv_obj_set_style_text_align(W.pl.src_val[i], LV_TEXT_ALIGN_RIGHT, 0);
+    lv_obj_set_pos(W.pl.src_val[i], 404, y);
+    W.pl.src_bar[i] = ui_bar(cc, 216, 4);
+    lv_obj_set_style_bg_color(W.pl.src_bar[i], ac, LV_PART_INDICATOR);
+    lv_obj_set_pos(W.pl.src_bar[i], 236, y + 15);
+  }
+  W.empty = ui_label(cc, FONT_12, C_MUTED, "");
+  lv_obj_set_pos(W.empty, 236, 45);
+}
+
+void plan_update(const PlanInfo& p, bool en, lv_color_t ac) {
+  const bool has = en && p.updated;
+  char since[16] = "--";
+  if (has && p.since) {
+    time_t t = p.since;
+    struct tm tm;
+    localtime_r(&t, &tm);
+    snprintf(since, sizeof(since), "%02d/%02d/%04d", tm.tm_mday, tm.tm_mon + 1, tm.tm_year + 1900);
+  }
+  const char* status = p.status;
+  if (!strcmp(status, "active")) status = tr("Active", "Đang hoạt động");
+  const char* billing = p.billing;
+  if (!strcmp(billing, "stripe_subscription")) billing = "Stripe";
+  else if (!strcmp(billing, "apple_subscription")) billing = "App Store";
+  else if (!strcmp(billing, "google_play_subscription")) billing = "Google Play";
+  const char* extra = p.extra_usage < 0 ? "--" : p.extra_usage ? tr("On", "Bật") : tr("Off", "Tắt");
+  const char* const v[PLAN_ROWS] = {p.tier, status, since, billing, extra};
+  for (int i = 0; i < PLAN_ROWS; i++) ui_set_text(W.pl.val[i], has && v[i][0] ? v[i] : "--");
+
+  const int n = has ? p.src_n : 0;
+  for (int i = 0; i < PLAN_SRC_N; i++) {
+    lv_obj_t* const o[3] = {W.pl.src_name[i], W.pl.src_val[i], W.pl.src_bar[i]};
+    for (lv_obj_t* x : o) {
+      if (i < n) lv_obj_clear_flag(x, LV_OBJ_FLAG_HIDDEN);
+      else lv_obj_add_flag(x, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (i >= n) continue;
+    char b[12];
+    fmt_pct(b, sizeof(b), p.src[i].share);
+    ui_set_text(W.pl.src_name[i], p.src[i].name);
+    ui_set_text(W.pl.src_val[i], b);
+    ui_bar_set(W.pl.src_bar[i], p.src[i].share, ac);
+  }
+  ui_set_text(W.empty, n ? "" : tr("No data yet", "Chưa có dữ liệu"));
 }
 }  // namespace
 
@@ -97,52 +255,15 @@ void page_quota_build(lv_obj_t* scr, uint8_t slot) {
   W.ex_none = ui_label(lc, FONT_12, C_MUTED, tr("No extra limits", "Không có mục khác"));
   lv_obj_set_pos(W.ex_none, 10, 34);
 
-  // ---- history chart card ----
+  // ---- detail card ----
   lv_obj_t* cc = ui_card(scr, 8, 168, 464, 132);
-  lv_obj_t* h = ui_label(cc, FONT_14, C_TEXT, tr("Last 24 h", "24 giờ qua"));
-  lv_obj_set_pos(h, 12, 6);
-  legend(cc, 96, 8, ac, "5h");
-  legend(cc, 146, 8, accent7(p), "7d");
+  if (p == PROV_CLAUDE) plan_build(cc, ac);
+  else tokens_build(cc, ac);
   W.status = ui_label(cc, FONT_12, C_DIM, "");
   lv_obj_set_width(W.status, 240);
   lv_obj_set_style_text_align(W.status, LV_TEXT_ALIGN_RIGHT, 0);
   lv_label_set_long_mode(W.status, LV_LABEL_LONG_DOT);
   lv_obj_align(W.status, LV_ALIGN_TOP_RIGHT, -12, 8);
-
-  static const char* const YL[3] = {"100", "50", "0"};
-  for (int i = 0; i < 3; i++) {
-    lv_obj_t* l = ui_label(cc, FONT_12, C_MUTED, YL[i]);
-    lv_obj_set_width(l, 26);
-    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_RIGHT, 0);
-    lv_obj_set_pos(l, 6, 22 + i * 39);
-  }
-  W.chart = lv_chart_create(cc);
-  ui_chart_style_line(W.chart);
-  lv_obj_set_pos(W.chart, 40, 29);
-  lv_obj_set_size(W.chart, 412, 79);
-  lv_chart_set_type(W.chart, LV_CHART_TYPE_LINE);
-  lv_chart_set_point_count(W.chart, CHART_PTS);
-  lv_chart_set_range(W.chart, LV_CHART_AXIS_PRIMARY_Y, 0, 100);
-  lv_chart_set_div_line_count(W.chart, 3, 0);
-  lv_chart_set_update_mode(W.chart, LV_CHART_UPDATE_MODE_SHIFT);
-  ui_chart_enable_thresholds(W.chart);
-  ui_chart_enable_area(W.chart);
-  W.s7 = lv_chart_add_series(W.chart, accent7(p), LV_CHART_AXIS_PRIMARY_Y);
-  W.s5 = lv_chart_add_series(W.chart, ac, LV_CHART_AXIS_PRIMARY_Y);
-  for (int i = 0; i < CHART_PTS; i++) s_y5[W.buffer][i] = s_y7[W.buffer][i] = LV_CHART_POINT_NONE;
-  lv_chart_set_ext_y_array(W.chart, W.s7, s_y7[W.buffer]);
-  lv_chart_set_ext_y_array(W.chart, W.s5, s_y5[W.buffer]);
-
-  W.chart_empty = ui_label(cc, FONT_12, C_MUTED, tr("History builds up as data arrives (5-min samples)", "Lịch sử hiện dần khi có dữ liệu (mẫu 5 phút)"));
-  lv_obj_align(W.chart_empty, LV_ALIGN_TOP_MID, 20, 60);
-
-  const char* const XL[3] = {"-24h", "-12h", tr("now", "nay")};
-  for (int i = 0; i < 3; i++) {
-    lv_obj_t* l = ui_label(cc, FONT_12, C_MUTED, XL[i]);
-    if (i == 0) lv_obj_set_pos(l, 40, 112);
-    else if (i == 1) lv_obj_align(l, LV_ALIGN_TOP_MID, 20, 112);
-    else lv_obj_align(l, LV_ALIGN_TOP_RIGHT, -12, 112);
-  }
 }
 
 void page_quota_update(uint32_t dirty) {
@@ -201,15 +322,9 @@ void page_quota_update(uint32_t dirty) {
     ui_set_text(W.ex_none, en ? tr("No extra limits", "Không có mục khác") : tr("Disabled in settings", "Đã tắt trong cài đặt"));
   }
 
-  if (dirty & (DIRTY_ACC | DIRTY_ACCLIST | DIRTY_HIST | DIRTY_CFG)) {
-    const UiHist& h = a.hist;
-    for (int i = 0; i < CHART_PTS; i++) {
-      s_y5[W.buffer][i] = h.p5[i] < 0 ? LV_CHART_POINT_NONE : h.p5[i];
-      s_y7[W.buffer][i] = h.p7[i] < 0 ? LV_CHART_POINT_NONE : h.p7[i];
-    }
-    lv_chart_refresh(W.chart);   // also re-draws warn/crit guides after a config change
-    if (h.n_valid >= 2) lv_obj_add_flag(W.chart_empty, LV_OBJ_FLAG_HIDDEN);
-    else lv_obj_clear_flag(W.chart_empty, LV_OBJ_FLAG_HIDDEN);
+  if (dirty & (DIRTY_ACC | DIRTY_ACCLIST | DIRTY_CFG)) {
+    if (p == PROV_CLAUDE) plan_update(a.plan, en, ac);
+    else tokens_update(a.tokens, en);
   }
 
   // every tick: countdowns + status

@@ -1,7 +1,7 @@
 //! Credential reading, provider fetch, device push and one bridge cycle.
 //! Tokens are read fresh from disk every cycle and only sent to their own host.
 
-use crate::normalize::{clip, normalize_claude, normalize_codex, to_epoch, ErrorPush, Push, MAX_ERROR};
+use crate::normalize::{apply_claude_profile, clip, normalize_claude, normalize_codex, normalize_tokens, to_epoch, ErrorPush, Push, Tokens, MAX_ERROR};
 use crate::platform::{env_path, home_dir, Platform, P};
 use crate::settings::{Account, Settings, VERSION};
 use crate::{debug, info, warn};
@@ -13,6 +13,10 @@ use std::time::{Duration, Instant};
 pub const CLAUDE_USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
 pub const CLAUDE_PROFILE_URL: &str = "https://api.anthropic.com/api/oauth/profile";
 pub const CODEX_USAGE_URL: &str = "https://chatgpt.com/backend-api/wham/usage";
+pub const CODEX_PROFILE_URL: &str = "https://chatgpt.com/backend-api/wham/profiles/me";
+const CLAUDE_PROFILE_TTL: Duration = Duration::from_secs(6 * 3600);
+const CODEX_TOKENS_TTL: Duration = Duration::from_secs(1800);
+const DETAIL_RETRY: Duration = Duration::from_secs(300);
 const CLAUDE_UA: &str = "claude-code/2.0.0";
 const CODEX_UA: &str = "codex_cli_rs/0.50.0";
 
@@ -152,12 +156,42 @@ impl Provider {
 
 pub struct Fetcher {
     api: ureq::Agent,
-    plan_cache: Option<(String, String)>,
+    profile: Cached,
+    tokens: Cached<Tokens>,
+}
+
+/// A slowly changing response: kept between cycles, refetched when due or when the token changes.
+pub struct Cached<T = Value> {
+    key: String,
+    due: Option<Instant>,
+    value: Option<T>,
+}
+
+impl<T> Default for Cached<T> {
+    fn default() -> Self {
+        Cached { key: String::new(), due: None, value: None }
+    }
+}
+
+impl<T: Clone> Cached<T> {
+    fn get(&mut self, key: &str, ttl: Duration, fetch: impl FnOnce() -> Option<T>) -> Option<T> {
+        if self.key != key {
+            *self = Cached { key: key.into(), due: None, value: None };
+        }
+        if self.due.is_none_or(|d| d <= Instant::now()) {
+            let fresh = fetch();
+            self.due = Some(Instant::now() + if fresh.is_some() { ttl } else { DETAIL_RETRY });
+            if fresh.is_some() {
+                self.value = fresh;
+            }
+        }
+        self.value.clone()
+    }
 }
 
 impl Default for Fetcher {
     fn default() -> Self {
-        Fetcher { api: agent(20), plan_cache: None }
+        Fetcher { api: agent(20), profile: Cached::default(), tokens: Cached::default() }
     }
 }
 
@@ -183,35 +217,38 @@ impl Fetcher {
         http_get(&self.api, url, &h)
     }
 
-    fn claude_plan(&mut self, oauth: &Value, token: &str) -> String {
+    /// GET a detail endpoint; failures only mean the detail is missing this time.
+    fn get_json(api: &ureq::Agent, url: &str, headers: &[(&'static str, String)]) -> Option<Value> {
+        let h: Vec<(&str, &str)> = headers.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        match http_get(api, url, &h) {
+            Ok((200, body)) => serde_json::from_str(&body).ok(),
+            Ok((st, _)) => { debug!("{url}: HTTP {st}"); None }
+            Err(e) => { debug!("{url}: {e}"); None }
+        }
+    }
+
+    fn claude_profile(&mut self, token: &str) -> Value {
+        let api = &self.api;
+        self.profile
+            .get(token, CLAUDE_PROFILE_TTL, || Self::get_json(api, CLAUDE_PROFILE_URL, &Self::claude_headers(token)))
+            .unwrap_or(Value::Null)
+    }
+
+    fn claude_plan(oauth: &Value, profile: &Value) -> String {
         if let Some(p) = str_field(oauth, "subscriptionType") {
             return p.to_string();
         }
-        let key: String = token.chars().take(12).collect();
-        if let Some((k, p)) = &self.plan_cache
-            && *k == key {
-                return p.clone();
-            }
-        let mut plan = String::new();
-        match self.get(CLAUDE_PROFILE_URL, &Self::claude_headers(token)) {
-            Ok((200, body)) => {
-                if let Ok(js) = serde_json::from_str::<Value>(&body) {
-                    let org = js.get("organization").cloned().unwrap_or(Value::Null);
-                    let acc = js.get("account").cloned().unwrap_or(Value::Null);
-                    if let Some(ot) = str_field(&org, "organization_type") {
-                        plan = ot.replace("claude_", "");
-                    } else if acc.get("has_claude_max").and_then(|v| v.as_bool()) == Some(true) {
-                        plan = "max".into();
-                    } else if acc.get("has_claude_pro").and_then(|v| v.as_bool()) == Some(true) {
-                        plan = "pro".into();
-                    }
-                }
-            }
-            Ok((st, _)) => debug!("claude profile HTTP {st}"),
-            Err(e) => debug!("claude profile failed: {e}"),
+        let org = profile.get("organization").unwrap_or(&Value::Null);
+        let acc = profile.get("account").unwrap_or(&Value::Null);
+        if let Some(ot) = str_field(org, "organization_type") {
+            ot.replace("claude_", "")
+        } else if acc.get("has_claude_max").and_then(|v| v.as_bool()) == Some(true) {
+            "max".into()
+        } else if acc.get("has_claude_pro").and_then(|v| v.as_bool()) == Some(true) {
+            "pro".into()
+        } else {
+            String::new()
         }
-        self.plan_cache = Some((key, plan.clone()));
-        plan
     }
 
     fn fetch_claude(&mut self, s: &Settings) -> Result<Push, String> {
@@ -238,8 +275,10 @@ impl Fetcher {
         if !js.is_object() {
             return Err("bad JSON from Claude".into());
         }
-        let plan = self.claude_plan(&oauth, &token);
-        Ok(normalize_claude(&js, &plan))
+        let profile = self.claude_profile(&token);
+        let mut push = normalize_claude(&js, &Self::claude_plan(&oauth, &profile));
+        apply_claude_profile(push.plan_info.get_or_insert_default(), &profile);
+        Ok(push)
     }
 
     fn fetch_codex(&mut self, s: &Settings) -> Result<Push, String> {
@@ -274,7 +313,12 @@ impl Fetcher {
         if !js.is_object() {
             return Err("bad JSON from ChatGPT".into());
         }
-        Ok(normalize_codex(&js, now()))
+        let mut push = normalize_codex(&js, now());
+        let api = &self.api;
+        push.tokens = self.tokens.get(token, CODEX_TOKENS_TTL, || {
+            Self::get_json(api, CODEX_PROFILE_URL, &headers).as_ref().and_then(normalize_tokens)
+        });
+        Ok(push)
     }
 }
 

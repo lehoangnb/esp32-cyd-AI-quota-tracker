@@ -10,6 +10,9 @@ pub const MAX_TEXT: usize = 15;
 pub const MAX_PLAN: usize = 15;
 pub const MAX_ERROR: usize = 47;
 pub const MAX_EXTRA: usize = 4;
+pub const USAGE_DAYS: i64 = 30;
+pub const MAX_SOURCES: usize = 4;
+pub const MAX_BILLING: usize = 23;
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct Window {
@@ -41,6 +44,45 @@ pub struct Push {
     pub seven_day: Window,
     pub extra: Vec<Extra>,
     pub error: String,
+    /// Codex only: tokens per day from the account profile.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<Tokens>,
+    /// Claude only: subscription details.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan_info: Option<PlanInfo>,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Tokens {
+    /// 00:00 UTC of the last entry in `daily`, 0 if there is no daily data.
+    pub end: i64,
+    pub lifetime: u64,
+    pub peak: u64,
+    pub streak: u64,
+    /// Oldest first, `USAGE_DAYS` entries (empty without daily data).
+    pub daily: Vec<u64>,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Source {
+    pub name: String,
+    pub share: f64,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq, Default)]
+pub struct PlanInfo {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tier: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub billing: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub since: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub extra_usage: Option<bool>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<Source>,
 }
 
 /// Error-only push: the device keeps its last good data.
@@ -286,7 +328,25 @@ pub fn normalize_claude(js: &Value, plan: &str) -> Push {
         seven_day: claude_window(js, "seven_day").unwrap_or_else(Window::unknown),
         extra: Vec::new(),
         error: String::new(),
+        tokens: None,
+        plan_info: None,
     };
+    let mut info = PlanInfo {
+        extra_usage: js.get("extra_usage").and_then(|e| e.get("is_enabled")).and_then(Value::as_bool),
+        ..PlanInfo::default()
+    };
+    if let Some(Value::Array(rows)) = js.get("seven_day_breakdown").and_then(|b| b.get("rows")) {
+        for r in rows {
+            let share = to_pct(r.get("percent").unwrap_or(&Value::Null));
+            if let Some(name) = r.get("display_name").and_then(Value::as_str)
+                && share >= 0.0 && info.sources.len() < MAX_SOURCES {
+                    info.sources.push(Source { name: clip(name, MAX_LABEL), share });
+                }
+        }
+    }
+    if info != PlanInfo::default() {
+        out.plan_info = Some(info);
+    }
     for (key, label) in [("seven_day_opus", "7d Opus"), ("seven_day_sonnet", "7d Sonnet")] {
         if let Some(w) = claude_window(js, key) {
             out.extra.push(Extra { label: label.into(), pct: w.pct, reset: w.reset, text: None });
@@ -323,6 +383,57 @@ pub fn normalize_claude(js: &Value, plan: &str) -> Push {
     out
 }
 
+/// Add the subscription fields of `/api/oauth/profile`. Only `organization` is read (no name/email).
+/// Mirrors `plan_tier` in `src/net/quota.cpp`.
+pub fn apply_claude_profile(info: &mut PlanInfo, profile: &Value) {
+    let Some(org) = profile.get("organization").filter(|v| v.is_object()) else { return };
+    let text = |k: &str| org.get(k).and_then(Value::as_str).filter(|s| !s.is_empty());
+    if let Some(kind) = text("organization_type") {
+        let kind = kind.strip_prefix("claude_").unwrap_or(kind);
+        let limit = text("rate_limit_tier").unwrap_or("");
+        let mult = match kind {
+            "max" if limit.contains("max_20x") => " 20x",
+            "max" if limit.contains("max_5x") => " 5x",
+            _ => "",
+        };
+        let mut tier = format!("{kind}{mult}");
+        if let Some(first) = tier.get_mut(0..1) {
+            first.make_ascii_uppercase();
+        }
+        info.tier = Some(clip(&tier, MAX_PLAN));
+    }
+    info.status = text("subscription_status").map(|s| clip(s, MAX_PLAN));
+    info.billing = text("billing_type").map(|s| clip(s, MAX_BILLING));
+    info.since = text("subscription_created_at").map(iso_to_epoch).filter(|t| *t > 0);
+    if let Some(b) = org.get("has_extra_usage_enabled").and_then(Value::as_bool) {
+        info.extra_usage = Some(b);
+    }
+}
+
+/// `/backend-api/wham/profiles/me` -> daily token totals. Only `stats`/`metadata` are read.
+pub fn normalize_tokens(js: &Value) -> Option<Tokens> {
+    let stats = js.get("stats").filter(|v| v.is_object())?;
+    let int = |k: &str| stats.get(k).and_then(Value::as_u64).unwrap_or(0);
+    let day_of = |v: Option<&Value>| v.and_then(Value::as_str).map(|s| iso_to_epoch(s) / 86400).unwrap_or(0);
+    let buckets: Vec<(i64, u64)> = stats
+        .get("daily_usage_buckets")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().map(|d| (day_of(d.get("start_date")), d.get("tokens").and_then(Value::as_u64).unwrap_or(0))).collect())
+        .unwrap_or_default();
+    let as_of = day_of(js.get("metadata").and_then(|m| m.get("stats_as_of")));
+    let last = buckets.iter().map(|b| b.0).fold(as_of, i64::max);
+    let mut daily = Vec::new();
+    if last > 0 {
+        daily = vec![0; USAGE_DAYS as usize];
+        for (day, tokens) in buckets {
+            if day > 0 && day <= last && last - day < USAGE_DAYS {
+                daily[(USAGE_DAYS - 1 - (last - day)) as usize] = tokens;
+            }
+        }
+    }
+    Some(Tokens { end: last * 86400, lifetime: int("lifetime_tokens"), peak: int("peak_daily_tokens"), streak: int("current_streak_days"), daily })
+}
+
 // ------------------------------------------------------------------ Codex
 
 fn codex_window(w: Option<&Value>, now: i64) -> Option<Window> {
@@ -349,6 +460,8 @@ pub fn normalize_codex(js: &Value, now: i64) -> Push {
         seven_day: codex_window(rl.get("secondary_window"), now).unwrap_or_else(Window::unknown),
         extra: Vec::new(),
         error: String::new(),
+        tokens: None,
+        plan_info: None,
     };
     if let Some(cr) = js.get("credits").filter(|v| v.is_object() && truthy(v)) {
         let text = if truthy(cr.get("unlimited").unwrap_or(&null)) {
@@ -445,7 +558,7 @@ mod tests {
         let got = serde_json::to_string(&p).unwrap();
         assert_eq!(
             got,
-            r#"{"provider":"claude","plan":"pro","five_hour":{"pct":20.4,"reset":1796446199},"seven_day":{"pct":22.6,"reset":1796849999},"extra":[],"error":""}"#
+            r#"{"provider":"claude","plan":"pro","five_hour":{"pct":20.4,"reset":1796446199},"seven_day":{"pct":22.6,"reset":1796849999},"extra":[],"error":"","plan_info":{"extra_usage":false}}"#
         );
     }
 
@@ -507,6 +620,32 @@ mod tests {
         assert_eq!(p.extra[2].label, "A very long li~");
         assert_eq!(p.extra.len(), 3);
         assert_eq!(p.error, "");
+    }
+
+    #[test]
+    fn codex_daily_tokens() {
+        let js = json!({"stats": {"lifetime_tokens": 2554760129u64, "current_streak_days": 4, "daily_usage_buckets": [
+            {"start_date": "2026-01-01", "tokens": 99}, {"start_date": "2026-12-02", "tokens": 5}, {"start_date": "2026-12-04", "tokens": 8}]},
+            "metadata": {"stats_as_of": "2026-12-04"}, "profile": {"display_name": "someone"}});
+        let t = normalize_tokens(&js).unwrap();
+        assert_eq!(t.end, iso_to_epoch("2026-12-04"));
+        assert_eq!((t.lifetime, t.streak, t.daily.len()), (2554760129, 4, 30));
+        assert_eq!((t.daily[29], t.daily[27], t.daily.iter().sum::<u64>()), (8, 5, 13));
+        assert!(normalize_tokens(&json!({})).is_none());
+    }
+
+    #[test]
+    fn claude_plan_info() {
+        let mut p = normalize_claude(&json!({"seven_day_breakdown": {"rows": [{"display_name": "Claude Code", "percent": 100}]}}), "max");
+        let info = p.plan_info.as_mut().unwrap();
+        apply_claude_profile(info, &json!({"account": {"email": "a@b"}, "organization": {"organization_type": "claude_max",
+            "rate_limit_tier": "default_claude_max_5x", "subscription_status": "active", "has_extra_usage_enabled": true,
+            "subscription_created_at": "2026-10-29T01:32:26.296608Z"}}));
+        assert_eq!(info.tier.as_deref(), Some("Max 5x"));
+        assert_eq!(info.extra_usage, Some(true));
+        assert_eq!(info.sources, [Source { name: "Claude Code".into(), share: 100.0 }]);
+        assert!(info.since.unwrap() > 0);
+        assert!(!serde_json::to_string(&p).unwrap().contains('@'));
     }
 
     #[test]

@@ -1,4 +1,4 @@
-// Claude / Codex usage: direct-mode fetchers, bridge push handler, history sampler (W1).
+// Claude / Codex usage: direct-mode fetchers, account details, bridge push handler (W1).
 // All parsers are tolerant: missing/null fields -> pct -1 / reset 0.
 #include "fetchers.h"
 #include "http_util.h"
@@ -70,19 +70,36 @@ void quota_set_error(int slot, const char* err) {
   g_state.acc[slot].rev++;
 }
 
-static void history_add(int slot) {     // caller holds lock
-  uint32_t now = net_now();
-  if (!now) return;
-  const QuotaData& q = g_state.acc[slot].quota;
-  if (q.five_hour.pct < 0 && q.seven_day.pct < 0) return;
-  g_state.acc[slot].history.push(now, q.five_hour.pct, q.seven_day.pct);
-}
-
 static const char* http_err(int code, const char* err) {
   if (code == 401) return "token expired";
   if (code == 403) return "auth failed";
   if (code == 429) return "rate limited";
   return err;
+}
+
+// "claude_max" + "default_claude_max_5x" -> "Max 5x"
+static void plan_tier(const char* org, const char* limit, char* out, size_t n) {
+  if (!strncmp(org, "claude_", 7)) org += 7;
+  const char* mult = "";
+  if (!strcmp(org, "max") && limit) {
+    if (strstr(limit, "max_20x")) mult = " 20x";
+    else if (strstr(limit, "max_5x")) mult = " 5x";
+  }
+  snprintf(out, n, "%s%s", org, mult);
+  if (out[0] >= 'a' && out[0] <= 'z') out[0] -= 'a' - 'A';
+}
+
+static void plan_sources(PlanInfo& p, JsonVariantConst rows, const char* name_key, const char* share_key) {
+  if (!rows.is<JsonArrayConst>()) return;
+  p.src_n = 0;
+  for (JsonObjectConst r : rows.as<JsonArrayConst>()) {
+    const char* name = r[name_key].as<const char*>();
+    float share = json_float(r[share_key], -1);
+    if (!name || share < 0 || p.src_n >= PLAN_SRC_N) continue;
+    PlanSource& s = p.src[p.src_n++];
+    strlcpy(s.name, name, sizeof(s.name));
+    s.share = share > 100 ? 100 : share;
+  }
 }
 
 // ---------------- Claude ----------------
@@ -95,6 +112,8 @@ static bool claude_fetch(int slot,UsageRequest& request) {
     filter[k]["resets_at"] = true;
   }
   for (const char* k : {"is_enabled", "monthly_limit", "used_credits", "utilization"}) filter["extra_usage"][k] = true;
+  filter["seven_day_breakdown"]["rows"][0]["display_name"] = true;
+  filter["seven_day_breakdown"]["rows"][0]["percent"] = true;
   JsonDocument doc;
   char err[48];
   int code = usage_get(slot,"https://api.anthropic.com/api/oauth/usage",doc,filter,err,sizeof(err),request);
@@ -139,11 +158,13 @@ static bool claude_fetch(int slot,UsageRequest& request) {
     else if (!isnan(used)) snprintf(txt, sizeof(txt), "%.0f", used);
     add_extra(q, "Extra usage", json_float(ex["utilization"], -1), 0, txt);
   }
-  // plan is not part of this response; keep whatever the bridge pushed last
+  PlanInfo& plan = g_state.acc[slot].plan;
+  plan_sources(plan, doc["seven_day_breakdown"]["rows"], "display_name", "percent");
+  if (ex["is_enabled"].is<bool>()) plan.extra_usage = ex["is_enabled"].as<bool>();
+  if (plan.src_n) plan.updated = stamp();
   q.ok = true;
   q.error[0] = 0;
   q.updated = stamp();
-  history_add(slot);
   g_state.acc[slot].rev++;
   log_i("claude ok: 5h=%.0f 7d=%.0f", p5, p7);
   return true;
@@ -210,10 +231,91 @@ static bool codex_fetch(int slot,UsageRequest& request) {
   q.ok = true;
   q.error[0] = 0;
   q.updated = now;
-  history_add(slot);
   g_state.acc[slot].rev++;
   log_i("codex ok: 5h=%.0f 7d=%.0f", p5, p7);
   return true;
+}
+
+// ---------------- Account details ----------------
+
+static bool claude_profile_fetch(int slot,UsageRequest& request) {
+  JsonDocument filter;   // organization only: the account object holds name and email
+  for (const char* k : {"organization_type", "rate_limit_tier", "subscription_status", "billing_type",
+                        "subscription_created_at", "has_extra_usage_enabled"}) filter["organization"][k] = true;
+  JsonDocument doc;
+  char err[48];
+  int code = usage_get(slot,"https://api.anthropic.com/api/oauth/profile",doc,filter,err,sizeof(err),request);
+  JsonVariantConst o = doc["organization"];
+  const char* type = o["organization_type"].as<const char*>();
+  if (code != 200 || !type) { log_w("claude profile: %d %s", code, err); return false; }
+  StateGuard g;
+  if (!usage_current(slot,request)) return false;
+  PlanInfo& p = g_state.acc[slot].plan;
+  plan_tier(type, o["rate_limit_tier"].as<const char*>(), p.tier, sizeof(p.tier));
+  strlcpy(p.status, o["subscription_status"] | "", sizeof(p.status));
+  strlcpy(p.billing, o["billing_type"] | "", sizeof(p.billing));
+  p.since = parse_iso8601(o["subscription_created_at"].as<const char*>());
+  if (o["has_extra_usage_enabled"].is<bool>()) p.extra_usage = o["has_extra_usage_enabled"].as<bool>();
+  p.updated = stamp();
+  QuotaData& q = g_state.acc[slot].quota;
+  const char* badge = strncmp(type, "claude_", 7) ? type : type + 7;
+  strlcpy(q.plan, badge, sizeof(q.plan));
+  g_state.acc[slot].rev++;
+  return true;
+}
+
+static bool codex_tokens_fetch(int slot,UsageRequest& request) {
+  JsonDocument filter;   // stats only: the profile object holds the user's name
+  for (const char* k : {"lifetime_tokens", "peak_daily_tokens", "current_streak_days"}) filter["stats"][k] = true;
+  filter["stats"]["daily_usage_buckets"][0]["start_date"] = true;
+  filter["stats"]["daily_usage_buckets"][0]["tokens"] = true;
+  filter["metadata"]["stats_as_of"] = true;
+  JsonDocument doc;
+  char err[48];
+  int code = usage_get(slot,"https://chatgpt.com/backend-api/wham/profiles/me",doc,filter,err,sizeof(err),request);
+  JsonVariantConst s = doc["stats"];
+  if (code != 200 || !s.is<JsonObjectConst>()) { log_w("codex tokens: %d %s", code, err); return false; }
+
+  TokenStats t;
+  t.lifetime = s["lifetime_tokens"] | (uint64_t)0;
+  t.peak = json_u32(s["peak_daily_tokens"]);
+  t.streak = (uint16_t)json_u32(s["current_streak_days"]);
+  JsonArrayConst days = s["daily_usage_buckets"].as<JsonArrayConst>();
+  uint32_t last = parse_iso8601(doc["metadata"]["stats_as_of"].as<const char*>()) / 86400;
+  for (JsonObjectConst d : days) {
+    uint32_t day = parse_iso8601(d["start_date"].as<const char*>()) / 86400;
+    if (day > last) last = day;
+  }
+  if (last) {
+    t.end = last * 86400;
+    for (JsonObjectConst d : days) {
+      uint32_t day = parse_iso8601(d["start_date"].as<const char*>()) / 86400;
+      if (day && day <= last && last - day < USAGE_DAYS) t.daily[USAGE_DAYS - 1 - (last - day)] = json_u32(d["tokens"]);
+    }
+  }
+  t.updated = stamp();
+
+  StateGuard g;
+  if (!usage_current(slot,request)) return false;
+  g_state.acc[slot].tokens = t;
+  g_state.acc[slot].rev++;
+  log_i("codex tokens ok: %u days", (unsigned)days.size());
+  return true;
+}
+
+// Details change slowly: read them after a successful quota fetch, only when due.
+static void detail_fetch(int slot,UsageRequest& request) {
+  struct Due { char id[ACC_ID_LEN]; uint32_t generation, at_ms; };
+  static Due due[MAX_ACCOUNTS];   // net_task only
+  Due& d = due[slot];
+  if (!strcmp(d.id,request.id) && d.generation==request.generation && (int32_t)(millis()-d.at_ms)<0) return;
+  const bool claude = request.provider==PROV_CLAUDE;
+  auto fetch = [&] { return claude ? claude_profile_fetch(slot,request) : codex_tokens_fetch(slot,request); };
+  const bool ok = fetch() || fetch();   // a truncated body is usually transient: try twice
+  const uint32_t wait_s = !ok ? 60 : claude ? 6*3600 : 1800;   // failed: again at the next quota poll
+  strlcpy(d.id,request.id,sizeof(d.id));
+  d.generation=request.generation;
+  d.at_ms=millis()+wait_s*1000;
 }
 
 bool account_fetch(int slot) {
@@ -227,7 +329,9 @@ bool account_fetch(int slot) {
     if(c.mode==MODE_DEVICE) { if(!auth_credentials(slot,r.token,r.account)) return false; }
     else { r.token=c.token; r.account=c.account_id; }
   }
-  return r.provider==PROV_CLAUDE?claude_fetch(slot,r):codex_fetch(slot,r);
+  if(!(r.provider==PROV_CLAUDE?claude_fetch(slot,r):codex_fetch(slot,r))) return false;
+  detail_fetch(slot,r);
+  return true;
 }
 
 // ---------------- Bridge push ----------------
@@ -263,25 +367,34 @@ bool net_apply_push(JsonVariantConst b, char* err, size_t errlen) {
                 json_u32(e["reset"]), e["text"].as<const char*>());
     }
   }
+  JsonVariantConst tk = b["tokens"];
+  if (tk.is<JsonObjectConst>()) {
+    TokenStats t;
+    t.lifetime = tk["lifetime"] | (uint64_t)0;
+    t.peak = json_u32(tk["peak"]);
+    t.streak = (uint16_t)json_u32(tk["streak"]);
+    t.end = json_u32(tk["end"]);
+    JsonArrayConst days = tk["daily"].as<JsonArrayConst>();
+    int at = USAGE_DAYS - (int)days.size();          // right-aligned: the last entry is `end`
+    for (JsonVariantConst v : days) { if (at >= 0 && at < USAGE_DAYS) t.daily[at] = json_u32(v); ++at; }
+    t.updated = stamp();
+    g_state.acc[slot].tokens = t;
+  }
+  JsonVariantConst pi = b["plan_info"];
+  if (pi.is<JsonObjectConst>()) {
+    PlanInfo& p = g_state.acc[slot].plan;
+    if (pi["tier"].is<const char*>()) strlcpy(p.tier, pi["tier"].as<const char*>(), sizeof(p.tier));
+    if (pi["status"].is<const char*>()) strlcpy(p.status, pi["status"].as<const char*>(), sizeof(p.status));
+    if (pi["billing"].is<const char*>()) strlcpy(p.billing, pi["billing"].as<const char*>(), sizeof(p.billing));
+    if (!pi["since"].isNull()) p.since = json_u32(pi["since"]);
+    if (pi["extra_usage"].is<bool>()) p.extra_usage = pi["extra_usage"].as<bool>();
+    plan_sources(p, pi["sources"], "name", "share");
+    p.updated = stamp();
+  }
+
   q.ok = perr[0] == 0;
   strlcpy(q.error, perr, sizeof(q.error));
   q.updated = stamp();
-  if (q.ok) history_add(slot);
   g_state.acc[slot].rev++;
   return true;
-}
-
-// ---------------- History sampler ----------------
-
-// Called by net_task once per 15-min history slot: append current 5h/7d % for each enabled provider whose
-// data is newer than 15 min. (Pushes/fetches also add points; HistoryRing coalesces per slot.)
-void history_sample_all(uint32_t now) {
-  StateGuard g;
-  for(int i=0;i<config_get().account_n;++i) {
-    const QuotaData& q=g_state.acc[i].quota;
-    if(!config_get().accounts[i].enabled || !q.updated || now<q.updated || now-q.updated>900) continue;
-    if(q.five_hour.pct<0 && q.seven_day.pct<0) continue;
-    g_state.acc[i].history.push(now,q.five_hour.pct,q.seven_day.pct);
-    ++g_state.acc[i].rev;
-  }
 }

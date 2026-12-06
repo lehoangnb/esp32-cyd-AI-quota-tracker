@@ -45,7 +45,7 @@ shared data structures and the REST/JSON API so parts built in parallel fit toge
 | Owner        | Files |
 |--------------|-------|
 | coordinator  | `docs/CONTRACT.md`, `src/app_state.h`, `src/config.h` (shared interfaces — read-only for workers) |
-| W1 core      | `platformio.ini`, `src/main.cpp`, `src/config.cpp`, `src/net/*` (wifi, ntp, weather, claude, codex, history), `src/web/web_server.{h,cpp}`, `src/app_state.cpp` |
+| W1 core      | `platformio.ini`, `src/main.cpp`, `src/config.cpp`, `src/net/*` (wifi, ntp, weather, claude, codex), `src/web/web_server.{h,cpp}`, `src/app_state.cpp` |
 | W2 display   | `include/lv_conf.h`, `src/display/*` (LGFX config, lvgl port, touch calibration), `src/ui/*` (screens, theme, widgets, icons) |
 | W3 webui     | `web/*` (index.html, app.js, style.css sources), `tools/embed_web.py` (PlatformIO pre-script that gzips `web/` into `src/web/web_assets.h`) |
 | W4 bridge    | `bridge/*` (PC companion script, README), `docs/USAGE_APIS.md` |
@@ -121,17 +121,17 @@ difference to the coordinator; the normalized push schema below stays the same.
 
 ## 6. Shared data model (`src/app_state.h`, `src/config.h`)
 
-Firmware version: **1.2.0**. `MAX_ACCOUNTS = 6` total across providers, including disabled accounts.
+Firmware version: **1.2.0**. `MAX_ACCOUNTS = 2` total across providers, including disabled accounts.
 `AppConfig.accounts[]` and `AppState.acc[]` use the same compact slot indices; stable account `id`
-is the external API/NVS handle. Each slot has quota, a 96-point/24-hour history ring (15-min samples), auth-lite
-(state, method, expiry, 48-byte error) and revision counter. History samples are six packed bytes
-(epoch + two signed percentages), retaining all 96 points without alignment padding. `account_find(id)` / `account_first(provider)`
+is the external API/NVS handle. Each slot has quota, Codex token statistics (30 days), Claude subscription details, auth-lite
+(state, method, expiry, 48-byte error) and revision counter. Details live in RAM only and are read
+again from the account after a reboot. `account_find(id)` / `account_first(provider)`
 return a slot or -1; callers hold `state_lock()`.
 
 One device-wide `PendingLogin` holds the slot, code expiry, authorization URL, user code and verification
 URI. PKCE/device-code secrets also have one private owner. `rev_accounts` changes on add/remove/reorder/
 rename; `rev_config` changes on config merges. Removal erases that id's `aiqauth` blob, clears its state,
-and compacts both arrays under the lock. Retained histories, credentials and pending login follow ids
+and compacts both arrays under the lock. Retained details, credentials and pending login follow ids
 when reordered. Generations invalidate logout/removal results; quota fetch results additionally require
 that the original slot still holds the same id, mode and credentials.
 
@@ -143,7 +143,7 @@ secrets as `"********"` (unset = `""`). JSON response arrays are bounded and ser
 `AsyncResponseStream`; ArduinoJson 7 documents allocate on demand, with allocation failure → 503.
 Request bodies are limited to 56 KiB (413 above the limit).
 
-Only `GET /api/status`, `/api/history`, `/api/session` are public. Other endpoints require
+Only `GET /api/status`, `/api/detail`, `/api/session` are public. Other endpoints require
 `X-Session`, except `/api/push` which requires `X-API-Key` when configured. Missing session →
 401 `"login required"`. Web handlers never perform blocking HTTP; network work stays in `net_task`.
 
@@ -179,9 +179,11 @@ first account of each provider, omitted if absent. `auth` mirrors auth state, wi
 reported as `ok`. Extras: at most four `{label,pct,reset,text?}` entries. Weather hourly entries
 (up to 24): `{t,temp,pop,code}`; daily entries (up to 5): `{t,code,tmax,tmin,pop,sunrise,sunset}`.
 
-- `GET /api/history?account=<id>` → `{interval:300,points:[[epoch,pct5h,pct7d],...]}`,
-  oldest first, up to 96 (interval 900 s). Legacy `?provider=claude|codex` selects the first provider account
-  (default Claude when neither selector is supplied). Unknown/missing account → 404 `"unknown account"`.
+- `GET /api/detail?account=<id>` → `{tokens:null|{updated,end,lifetime,peak,streak,daily[30]},
+  plan:null|{updated,since,tier,status,billing,extra_usage:bool|null,sources:[{name,share}]}}`.
+  `daily` is tokens per UTC day, oldest first, last entry = `end`. `tokens` is Codex, `plan` is Claude.
+  `?provider=claude|codex` selects the first provider account (default Claude when neither selector is
+  supplied). Unknown/missing account → 404 `"unknown account"`.
 - `GET /api/config` → §8, secrets masked.
 - `POST /api/config` → validated merge, save, `{ok:true,reboot:bool}`; WiFi changes need reboot.
   Invalid account list → 400 with no merge. NVS save failure → 500 (runtime merge has occurred).
@@ -191,7 +193,9 @@ reported as `ok`. Extras: at most four `{label,pct,reset,text?}` entries. Weathe
   With `account`, route by id; if provider is also supplied it must match (400 otherwise).
   Without `account`, provider is required and selects its first account. Unknown id/no matching
   account → 404 `"unknown account"`. Accepted in any mode, including disabled accounts; updates
-  timestamp, sets `ok` from empty error, and samples successful quota into history. Returns `{ok:true}`.
+  timestamp and sets `ok` from empty error. Optional `tokens` (`{end,lifetime,peak,streak,daily[<=30]}`,
+  right-aligned to `end`) replaces the token statistics; optional `plan_info`
+  (`{tier,status,billing,since,extra_usage,sources}`) merges the fields present. Returns `{ok:true}`.
 - `POST /api/refresh` queues weather and enabled direct/device account jobs.
 - `POST /api/reboot`, `/api/factory-reset`; factory reset clears config, the **entire `aiqauth`
   namespace**, and web password/sessions, then reboots.
@@ -217,7 +221,7 @@ reported as `ok`. Extras: at most four `{label,pct,reset,text?}` entries. Weathe
  "alerts":{"warn_pct":75,"crit_pct":90,"led":true}}
 ```
 
-`POST` with `accounts` replaces the complete ordered list (0..6); entries match by id and omitted
+`POST` with `accounts` replaces the complete ordered list (0..2); entries match by id and omitted
 fields of retained entries keep their values. Omitted existing ids are removed. New entries require
 provider; omitted id is generated as unique `c1..` / `x1..`. Explicit ids must be unique and match
 `[a-z0-9_-]{1,12}`; a retained id's provider cannot change. Labels: printable ASCII, at most 16 chars.
@@ -275,7 +279,7 @@ login URL/code/URI/expiry populated only for the pending owner (omitted provider
   (state suffix optional) queues exchange; result via status.
 - `POST /api/auth/token?account=<id>`, Claude only, body `{token:"sk-ant-oat01-..."}` stores
   setup-token and selects device mode. Pending login owned by another account → same 409.
-- `POST /api/auth/logout?account=<id>` invalidates work, clears grant/quota/history and erases its blob.
+- `POST /api/auth/logout?account=<id>` invalidates work, clears grant/quota/details and erases its blob.
 - `POST /api/auth/cancel` drops pending requests/PKCE/code data, invalidates their results, and restores
   the prior saved grant if present. No account selector needed.
 - Unknown ids → 404. Finish/token on Codex → 400. Old `/api/auth/claude/{start,finish,token,logout}`
@@ -285,8 +289,9 @@ Refresh begins within 10 min of expiry, or once on 401. Rotated refresh tokens a
 success; `invalid_grant` and related terminal errors require login again. Login expiry releases the
 single pending owner, including offline waits. Reorder preserves login ownership; removal/logout/
 cancel cannot resurrect a stale grant. All OAuth endpoint/client/redirect/scope constants live in
-`src/net/oauth_consts.h` with verification comments. HTTPS currently uses `setInsecure()`.
+`src/net/oauth_consts.h` with verification comments. Claude / Codex HTTPS (usage, details and OAuth) verifies the
+server against pinned roots (`src/net/tls_roots.h`); only weather uses `setInsecure()`.
 
-Boot logs free heap and max allocatable block via `log_i`; target with six accounts is ≥60 KiB free
+Boot logs free heap and max allocatable block via `log_i`; target with two accounts is ≥60 KiB free
 and ≥40 KiB contiguous. Static growth budget is about 12 KiB; no PSRAM, additional tasks or per-slot
 large login buffers. Actual device heap/TLS/Serial behavior requires hardware validation.

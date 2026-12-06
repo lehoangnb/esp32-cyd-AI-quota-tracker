@@ -2,7 +2,7 @@
 
 Firmware cho mạch **ESP32-3248S035** (CYD 3.5", ST7796 480x320): hiển thị thời tiết (Open-Meteo) và
 mức sử dụng **Claude Code** + **OpenAI Codex** (giới hạn 5 giờ, 7 ngày, Opus/Sonnet, credits),
-đồ thị lịch sử 24 h, WebUI cấu hình song ngữ VI/EN.
+token theo ngày (Codex), thông tin gói cước (Claude), WebUI cấu hình song ngữ VI/EN.
 
 ## Build & nạp
 
@@ -65,11 +65,12 @@ nên chỉ dùng để thử. Chi tiết API: [docs/USAGE_APIS.md](docs/USAGE_AP
 
 ## Multiple accounts
 
-Tối đa **6 tài khoản** Claude/Codex. WebUI → **Cài đặt → Tài khoản** để thêm, đặt nhãn ASCII
+Tối đa **2 tài khoản** Claude/Codex (giới hạn để dành RAM cho TLS). WebUI → **Cài đặt → Tài khoản** để thêm, đặt nhãn ASCII
 (16 ký tự), bật/tắt, đổi chế độ, đăng nhập từng tài khoản, sắp xếp lên/xuống hoặc xóa; bấm **Lưu**.
 TFT có trang riêng cho mỗi tài khoản đang bật. Overview luân phiên theo cặp; vuốt dọc để đổi cặp,
 chạm để tạm dừng 30 giây. Chỉnh **Luân phiên tài khoản trên tổng quan** và thời gian 3–60 giây
-trong cài đặt màn hình. WebUI hiển thị thẻ và lịch sử 96 mẫu × 15 phút cho từng tài khoản.
+trong cài đặt màn hình. Mỗi tài khoản Codex hiển thị token theo ngày (30 ngày) và tổng trọn đời; mỗi tài khoản Claude hiển thị gói
+cước và tỉ lệ dùng 7 ngày theo nguồn. Dữ liệu đọc từ tài khoản, không ghi vào flash, khởi động lại là tải lại.
 
 Với chế độ push, dùng ID trong tab Bridge để thêm các dòng vào cấu hình Rust bridge:
 
@@ -97,9 +98,9 @@ Overview · mỗi tài khoản đang bật · Weather · System — vuốt trái
 
 | Thư mục | Nội dung |
 |---|---|
-| `src/net/` | WiFi/AP captive portal, NTP, thời tiết, fetch Claude/Codex, lịch sử |
-| `src/web/` | REST API (`/api/status`, `/api/config`, `/api/push`, `/api/history`, ...) |
-| `src/display/`, `src/ui/` | LovyanGFX + LVGL 8, trang tài khoản động, đồ thị |
+| `src/net/` | WiFi/AP captive portal, NTP, thời tiết, fetch Claude/Codex, token & gói cước |
+| `src/web/` | REST API (`/api/status`, `/api/config`, `/api/push`, `/api/detail`, ...) |
+| `src/display/`, `src/ui/` | LovyanGFX + LVGL 8, trang tài khoản động, biểu đồ |
 | `web/` | WebUI (HTML/CSS/JS thuần, không CDN) |
 | `bridge/rust/` | `aiq-bridge` — app Rust (Windows/macOS/Linux) đẩy usage lên mạch |
 | `docs/` | `CONTRACT.md` (kiến trúc, API), `USAGE_APIS.md` |

@@ -22,7 +22,7 @@ async function main() {
   const base = `http://127.0.0.1:${port}`;
   const server = spawn(process.env.PYTHON || 'python',[path.join(__dirname,'mock_server.py'),'--port',String(port)],{cwd:root,stdio:'ignore',windowsHide:true});
   server.on('error',e => { throw e; });
-  let fixtures = new Map(), controls = [], charts = [];
+  let fixtures = new Map(), controls = [];
   const node = key => { if (!fixtures.has(key)) fixtures.set(key,element()); return fixtures.get(key); };
   node('#cfgForm').querySelectorAll = s => s === '[data-k]' ? controls : [];
   const context = vm.createContext({
@@ -48,10 +48,8 @@ async function main() {
     const created = await run("post('/api/password',{}, {'X-New-Password':'mock-pass-123'})");
     context.testSession = created.token;
     run('session=testSession; loggedIn=true;');
-    context.captureChart = (el,options) => charts.push({el,options});
-    run('chart=captureChart;');
-    for (const count of [0,1,3,6]) {
-      context.entries = Array.from({length:count},(_,i)=>({provider:i%2 ? 'codex':'claude',label:`Account ${i+1}`,enabled:i!==2,
+    for (const count of [0,1,2]) {
+      context.entries = Array.from({length:count},(_,i)=>({provider:i%2 ? 'codex':'claude',label:`Account ${i+1}`,enabled:true,
         mode:i===1 ? 'device':'push',interval_min:5,token:i===0?'test-secret':'',account_id:''}));
       await run("post('/api/config',{accounts:entries,display:{acc_slide:true,acc_slide_sec:12}})");
       await runAsync("S=await get('/api/status'); CFG=await get('/api/config'); draftAccounts=CFG.accounts;");
@@ -59,8 +57,8 @@ async function main() {
       const html = node('#accountCards').innerHTML;
       assert.equal((html.match(/<article /g)||[]).length,count);
       assert.equal((node('#provSet').innerHTML.match(/class="card provset"/g)||[]).length,count);
-      assert.equal(node('#addAccount').disabled,count===6);
-      assert.equal(node('#addProvider').disabled,count===6);
+      assert.equal(node('#addAccount').disabled,count===2);
+      assert.equal(node('#addProvider').disabled,count===2);
       for (const id of run('accounts().map(a=>a.id)')) assert(html.includes(`id="card-${id}"`));
       if (count) assert(node('#provSet').innerHTML.includes('readonly'));
       controls = [];
@@ -77,24 +75,19 @@ async function main() {
       assert.equal(collected.display.acc_slide_sec,60);
       if (count) assert.equal(collected.accounts[0].token,'********');
       await run("post('/api/config',collect())");
-      charts = [];
-      await run('loadHist()');
-      assert.equal(charts.length,count);
-      for (const {options} of charts) {
-        assert.equal(options.t1-options.t0,96*900);
-        assert(options.pts.length<=96);
+      await run('loadDetail()');
+      for (const a of JSON.parse(run('JSON.stringify(accounts())'))) {
+        const shown = node('#det-'+a.id).innerHTML;
+        if (a.provider === 'codex') assert.equal((shown.match(/<i data-v=/g)||[]).length,30);
+        else assert(shown.includes('Claude Code') && shown.includes('Stripe'));
       }
       if (count) {
-        // A non-default server interval proves the chart reads the response.
-        run('H[accounts()[0].id].interval=1800; renderHist(accounts()[0].id);');
-        const custom = charts[charts.length-1].options;
-        assert.equal(custom.t1-custom.t0,96*1800);
         const before = run('JSON.stringify(collect().accounts[0])');
         await run("post('/api/config',{accounts:collect().accounts.slice().reverse()})");
         const saved = await run("get('/api/config')");
         assert.equal(JSON.stringify(saved.accounts.at(-1).id),JSON.stringify(JSON.parse(before).id));
       }
-      console.log(`PASS WebUI templates, full save/masks, history interval and reorder: ${count} accounts`);
+      console.log(`PASS WebUI templates, full save/masks, account details and reorder: ${count} accounts`);
     }
     await runAsync("await post('/api/config',{accounts:[{provider:'claude',label:'New'}]}); CFG=await get('/api/config');");
     const only = run('CFG.accounts[0]');

@@ -29,7 +29,6 @@ uint32_t s_nav_lock_until = 0;
 uint32_t s_last_nav_ms = 0;
 uint32_t s_last_poll_ms = 0;
 uint32_t s_last_tick_ms = 0;
-uint32_t s_last_hist_ms = 0;
 bool     s_ap_shown = false;
 bool     s_vi_shown = true;
 bool     s_req_calibrate = false;
@@ -55,32 +54,6 @@ lv_color_t page_color(const UiPage& p) {
 
 // ---------------------------------------------------------------------------------------------
 // State snapshot
-void resample_hist(uint8_t slot) {
-  const HistoryRing& r = g_state.acc[slot].history;
-  UiHist& h = g_ui.acc[slot].hist;
-  memset(h.p5, -1, sizeof(h.p5));
-  memset(h.p7, -1, sizeof(h.p7));
-  h.n_valid = 0;
-  const uint16_t cnt = r.count > HIST_N ? HIST_N : r.count;
-  if (!cnt) return;
-  const uint32_t newest = r.at(cnt - 1).t;
-  uint32_t ref = ui_now();
-  if (ref < newest) ref = newest;
-  const uint32_t span = 24u * 3600u, bucket = span / CHART_PTS;
-  if (ref <= span) return;
-  const uint32_t start = ref - span;
-  for (uint16_t i = 0; i < cnt; i++) {
-    const HistPoint& pt = r.at(i);
-    if (pt.t <= start || pt.t > ref) continue;
-    uint32_t idx = (pt.t - start - 1) / bucket;
-    if (idx >= CHART_PTS) idx = CHART_PTS - 1;
-    if (pt.p5 >= 0 && pt.p5 > h.p5[idx]) h.p5[idx] = pt.p5 > 100 ? 100 : pt.p5;
-    if (pt.p7 >= 0 && pt.p7 > h.p7[idx]) h.p7[idx] = pt.p7 > 100 ? 100 : pt.p7;
-  }
-  for (int i = 0; i < CHART_PTS; i++)
-    if (h.p5[i] >= 0 || h.p7[i] >= 0) h.n_valid++;
-}
-
 void copy_cfg() {
   const AppConfig& c = config_get();
   UiCfg& u = g_ui.cfg;
@@ -102,7 +75,7 @@ void copy_cfg() {
   strlcpy(u.device_name, c.device_name.c_str(), sizeof(u.device_name));
 }
 
-uint32_t poll_state(bool resample) {
+uint32_t poll_state() {
   uint32_t d = 0;
   StateGuard guard;
   const bool first = r_cfg == ~0u;
@@ -145,12 +118,10 @@ uint32_t poll_state(bool resample) {
       r_acc[slot] = rev;
       g_ui.acc[slot].quota = g_state.acc[slot].quota;
       g_ui.acc[slot].auth = g_state.acc[slot].auth;
+      g_ui.acc[slot].tokens = g_state.acc[slot].tokens;
+      g_ui.acc[slot].plan = g_state.acc[slot].plan;
       login_changed = true; // pending fields bump their owner's account revision
       d |= DIRTY_ACC;
-    }
-    if (changed || resample) {
-      resample_hist(slot);
-      d |= DIRTY_HIST;
     }
   }
   if (login_changed) {
@@ -526,14 +497,14 @@ void ui_goto(uint8_t id, int dir, bool force) {
 
 void ui_init() {
   theme_init();
-  poll_state(true);
+  poll_state();
   rebuild_pages();
   build_overlay();
   update_topbar();
   s_ap_shown = g_ui.sys.ap_mode;
   s_vi_shown = g_ui.cfg.vi;
   ui_goto(page_index(g_ui.sys.ap_mode ? PAGE_SYSTEM : PAGE_OVERVIEW), +1);
-  s_last_poll_ms = s_last_tick_ms = s_last_hist_ms = millis();
+  s_last_poll_ms = s_last_tick_ms = millis();
 }
 
 uint32_t ui_loop() {
@@ -549,9 +520,7 @@ uint32_t ui_loop() {
 
   if (now - s_last_poll_ms >= 250) {
     s_last_poll_ms = now;
-    const bool resample = now - s_last_hist_ms >= 60000;   // slide the 24 h window
-    if (resample) s_last_hist_ms = now;
-    dirty |= poll_state(resample);
+    dirty |= poll_state();
   }
   if (now - s_last_tick_ms >= 1000) {
     s_last_tick_ms = now;

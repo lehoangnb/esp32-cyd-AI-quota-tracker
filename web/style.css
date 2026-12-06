@@ -80,7 +80,7 @@ main{max-width:1200px;margin:0 auto;padding:16px 16px 40px}
 .pill.ok{color:var(--ok);background:rgba(34,197,94,.12)}
 .pill.err{color:var(--crit);background:rgba(239,68,68,.12)}
 .pill.stale{color:var(--warn);background:rgba(245,158,11,.12)}
-.prov.off .rings,.prov.off .extra,.prov.off .chart,.prov.off .sec-h{opacity:.3;filter:grayscale(1)}
+.prov.off .rings,.prov.off .extra,.prov.off .det{opacity:.3;filter:grayscale(1)}
 
 .rings{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:8px 0 6px}
 .ring{display:flex;flex-direction:column;align-items:center;text-align:center}
@@ -107,10 +107,21 @@ main{max-width:1200px;margin:0 auto;padding:16px 16px 40px}
 .sec-h{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:16px 0 6px;font-size:13px;font-weight:650;color:var(--mu);text-transform:uppercase;letter-spacing:.6px}
 .legend{display:flex;align-items:center;gap:6px;font-size:11.5px;text-transform:none;letter-spacing:0;font-weight:500}
 .legend i{width:14px;height:3px;border-radius:2px;background:var(--c)}
-.legend i.d{background:repeating-linear-gradient(90deg,var(--c2) 0 4px,transparent 4px 7px)}
 .legend i.lt{background:var(--wx)}
 .legend i.lb{background:rgba(79,195,247,.35);height:9px;width:8px}
 .legend i+span,.legend span+i{margin-left:2px}
+
+.det .rd{font-size:12px;text-transform:none;letter-spacing:0;font-weight:600;color:var(--tx)}
+.tstats{display:grid;grid-template-columns:repeat(auto-fit,minmax(88px,1fr));gap:6px;margin-bottom:10px}
+.days{display:flex;align-items:stretch;gap:2px;height:96px;border-bottom:1px solid var(--grid);touch-action:pan-y}
+.days i{flex:1;min-width:0;display:flex;align-items:flex-end}
+.days b{width:100%;border-radius:2px 2px 0 0;background:var(--c)}
+.days i:hover b{background:var(--c2)}
+.dx{display:flex;justify-content:space-between;font-size:10.5px;color:var(--mu);margin:3px 0 4px}
+.plan{display:grid;gap:7px;font-size:13px}
+.plan div{display:flex;justify-content:space-between;gap:10px}
+.plan span{color:var(--mu)}
+.plan b{font-weight:650;text-align:right}
 
 .chart{position:relative;height:170px;touch-action:pan-y;user-select:none;-webkit-user-select:none}
 .chart svg{display:block;width:100%;height:100%;overflow:visible}
@@ -241,7 +252,7 @@ input[type=range]::-moz-range-thumb{width:14px;height:14px;border-radius:50%;bac
 .login-cta{min-height:250px;display:flex;flex-direction:column;gap:14px;align-items:center;justify-content:center;text-align:center;color:var(--mu)}
 .login-cta p{font-size:18px;color:var(--tx)}
 .pending-code{font:700 28px ui-monospace,Consolas,monospace;color:var(--c)}
-.needs-login>.rings,.needs-login>.extra,.needs-login>.sec-h,.needs-login>.chart,.needs-login>.pf,.needs-login .badge{display:none}
+.needs-login>.rings,.needs-login>.extra,.needs-login>.det,.needs-login>.pf,.needs-login .badge{display:none}
 .provset.dis .direct-only,.provset.dis .device-only{opacity:.55}
 .nets{list-style:none;padding:4px;border-radius:12px;border:1px solid var(--line);background:var(--in);max-height:240px;overflow:auto;display:grid;gap:2px}
 .nets li{display:flex;align-items:center;gap:10px;padding:9px 10px;border-radius:9px;cursor:pointer;font-size:14px}

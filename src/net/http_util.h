@@ -5,16 +5,24 @@
 
 struct HttpHeader { const char* name; const char* value; };
 
-// HTTPS GET `url` (TLS with setInsecure(): server certificates are NOT verified — accepted trade-off
-// to avoid shipping/rotating CA bundles; payloads are read-only usage data) and stream-parse the
+// HTTPS GET `url` and stream-parse the
 // JSON body into `doc` through `filter`. Uses HTTP/1.0 so the body is never chunked and can be fed
 // straight from the socket into ArduinoJson. Returns the HTTP status code (200 = parsed OK),
 // a negative HTTPClient error, or -100 (low heap) / -101 (JSON error). `err` gets a short message
 // on failure. Only the net task calls this, so at most one TLS session exists at a time.
+// Server certificates are verified against the pinned roots in tls_roots.h (chain + host name; this
+// mbedTLS build does not check validity dates). Only the weather host, which gets no secrets, is not.
+// The ECC roots match today's chains; pass rsa=true to retry after TLS_ERR_CERT.
+class WiFiClientSecure;
+void tls_pin(WiFiClientSecure& client, bool rsa = false);
+// mbedTLS error for a certificate that does not chain to a pinned root or does not match the host.
+constexpr int TLS_ERR_CERT = -0x2700;
+
 int https_get_json(const char* url, const HttpHeader* hdrs, size_t nhdrs,
                    JsonDocument& doc, const JsonDocument& filter, char* err, size_t errlen);
 
-// mbedTLS here uses 16 KB in + 16 KB out record buffers; a handshake peaks around 45-50 KB.
+// mbedTLS here uses 16 KB in + 16 KB out record buffers; a verified handshake peaks around 60 KB of
+// byte-addressable heap (measured on the CYD).
 // Waits up to `wait_ms` for the WebUI/LVGL to release transient heap. False = still too low.
 bool tls_heap_ready(uint32_t wait_ms);
 

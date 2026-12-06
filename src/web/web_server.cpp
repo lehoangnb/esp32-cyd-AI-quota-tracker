@@ -188,33 +188,39 @@ static void h_status(AsyncWebServerRequest* req) {
   send_json(req, 200, d);
 }
 
-static void h_history(AsyncWebServerRequest* req) {
-  // Copy the ring under the lock (1.7 KB), then format without holding it.
-  HistPoint* pts = (HistPoint*)malloc(sizeof(HistPoint) * HIST_N);
-  if (!pts) { send_err(req, 503, "out of memory"); return; }
-  uint16_t n;
+static void h_detail(AsyncWebServerRequest* req) {
+  JsonDocument d;
   {
     StateGuard g;
     int slot;
     if(req->hasParam("account")) slot=account_find(req->getParam("account")->value().c_str());
     else {
       String prov=req->hasParam("provider")?req->getParam("provider")->value():"claude";
-      if(prov!="claude" && prov!="codex") { free(pts); send_err(req,400,"provider must be claude|codex"); return; }
+      if(prov!="claude" && prov!="codex") { send_err(req,400,"provider must be claude|codex"); return; }
       slot=account_first(prov=="claude"?PROV_CLAUDE:PROV_CODEX);
     }
-    if(slot<0) { free(pts); send_err(req,404,"unknown account"); return; }
-    const HistoryRing& h = g_state.acc[slot].history;
-    n = h.count;
-    for (uint16_t i = 0; i < n; i++) pts[i] = h.at(i);
+    if(slot<0) { send_err(req,404,"unknown account"); return; }
+    const TokenStats& t=g_state.acc[slot].tokens;
+    if(!t.updated) d["tokens"]=nullptr;
+    else {
+      JsonObject o=d["tokens"].to<JsonObject>();
+      o["updated"]=t.updated; o["end"]=t.end; o["lifetime"]=t.lifetime; o["peak"]=t.peak; o["streak"]=t.streak;
+      JsonArray days=o["daily"].to<JsonArray>();
+      for(uint32_t v:t.daily) days.add(v);
+    }
+    const PlanInfo& p=g_state.acc[slot].plan;
+    if(!p.updated) d["plan"]=nullptr;
+    else {
+      JsonObject o=d["plan"].to<JsonObject>();
+      o["updated"]=p.updated; o["since"]=p.since; o["tier"]=p.tier; o["status"]=p.status; o["billing"]=p.billing;
+      if(p.extra_usage<0) o["extra_usage"]=nullptr; else o["extra_usage"]=p.extra_usage==1;
+      JsonArray src=o["sources"].to<JsonArray>();
+      for(uint8_t i=0;i<p.src_n && i<PLAN_SRC_N;++i) {
+        JsonObject s=src.add<JsonObject>(); s["name"]=p.src[i].name; s["share"]=r1(p.src[i].share);
+      }
+    }
   }
-  AsyncResponseStream* res = req->beginResponseStream("application/json", 2048);
-  res->addHeader("Cache-Control", "no-store");
-  res->printf("{\"interval\":%d,\"points\":[", HIST_INTERVAL_S);
-  for (uint16_t i = 0; i < n; i++)
-    res->printf("%s[%lu,%d,%d]", i ? "," : "", (unsigned long)pts[i].t, pts[i].p5, pts[i].p7);
-  res->print("]}");
-  free(pts);
-  req->send(res);
+  send_json(req, 200, d);
 }
 
 static void h_config_get(AsyncWebServerRequest* req) {
@@ -390,7 +396,7 @@ void web_init() {
       "/api/auth/codex/start", "/api/auth/claude/start", "/api/auth/claude/finish", "/api/auth/claude/token",
       "/api/auth/claude/logout", "/api/auth/codex/logout"})
     s_server.on(route,HTTP_POST,h_auth_action,nullptr,on_body);
-  s_server.on("/api/history", HTTP_GET, h_history);
+  s_server.on("/api/detail", HTTP_GET, h_detail);
   s_server.on("/api/config", HTTP_GET, h_config_get);
   s_server.on("/api/config", HTTP_POST, h_config_post, nullptr, on_body);
   s_server.on("/api/push", HTTP_POST, h_push, nullptr, on_body);

@@ -541,6 +541,8 @@ mod tests {
             seven_day: Window { pct: p7, reset: 0 },
             extra: vec![],
             error: String::new(),
+            tokens: None,
+            plan_info: None,
         }
     }
 

@@ -32,7 +32,11 @@ const L = {
   updated: ['Cập nhật {0}', 'Updated {0}'], ago: ['{0} trước', '{0} ago'], just_now: ['vừa xong', 'just now'], never: ['Chưa có dữ liệu', 'No data yet'],
   st_ok: ['Hoạt động', 'Live'], st_err: ['Lỗi', 'Error'], st_off: ['Đã tắt', 'Disabled'], st_wait: ['Chờ dữ liệu', 'Waiting'], st_stale: ['Dữ liệu cũ', 'Stale'],
   mode_push: ['Push từ PC (bridge)', 'Pushed from PC (bridge)'], mode_direct: ['Thiết bị tự lấy (direct)', 'Device polling (direct)'],
-  hist24: ['24 giờ qua', 'Last 24 hours'], no_hist: ['Chưa có lịch sử', 'No history yet'], extra: ['Giới hạn khác', 'Other limits'],
+  tok30: ['Token 30 ngày', 'Tokens, 30 days'], tok_day: ['Ngày {0}', 'Day {0}'], tok_30: ['30 ngày', '30 days'], tok_all: ['Tổng cộng', 'All time'], tok_streak: ['Chuỗi ngày', 'Streak'],
+  tok_none: ['Chưa có dữ liệu token', 'No token data yet'], sub_t: ['Gói cước', 'Subscription'], sub_plan: ['Gói', 'Plan'], sub_status: ['Trạng thái', 'Status'], sub_active: ['Đang hoạt động', 'Active'],
+  sub_since: ['Đăng ký từ', 'Since'], sub_billing: ['Thanh toán', 'Billing'], sub_extra: ['Dùng thêm', 'Extra usage'], on: ['Bật', 'On'], off: ['Tắt', 'Off'],
+  sub_src: ['7 ngày theo nguồn', '7-day usage by source'], sub_none: ['Chưa có dữ liệu gói cước', 'No subscription data yet'],
+  no_hist: ['Chưa có dữ liệu', 'No data yet'], extra: ['Giới hạn khác', 'Other limits'],
   next24: ['24 giờ tới', 'Next 24 hours'], forecast5: ['Dự báo 5 ngày', '5-day forecast'], temp: ['Nhiệt độ', 'Temperature'], pop: ['Khả năng mưa', 'Rain chance'],
   today: ['Hôm nay', 'Today'], feels: ['Cảm giác', 'Feels like'], hum: ['Độ ẩm', 'Humidity'], wind: ['Gió', 'Wind'], uv: ['Chỉ số UV', 'UV index'],
   pressure: ['Áp suất', 'Pressure'], sun: ['Mọc / Lặn', 'Rise / Set'], hl: ['Cao {0} · Thấp {1}', 'H {0} · L {1}'], wx_wait: ['Đang chờ dữ liệu thời tiết…', 'Waiting for weather data…'],
@@ -70,7 +74,7 @@ const L = {
   br_url: ['Địa chỉ thiết bị', 'Device address'], br_cmd: ['Lệnh chạy', 'Command'], copy: ['Sao chép', 'Copy'], copied: ['Đã sao chép', 'Copied'],
   br_key: ['Tham số --api-key chỉ cần khi bạn đã đặt khóa API.', '--api-key is only needed when an API key is set.'], br_last: ['Lần push gần nhất', 'Last push'],
   br_direct: ['Đang dùng chế độ direct — không nhận push', 'Direct mode — push not used'], br_off: ['Đã tắt theo dõi', 'Tracking disabled'],
-  br_note: ['Mặc định bridge gửi dữ liệu mỗi 5 phút. Lịch sử 24 giờ được lưu trên thiết bị (mất khi khởi động lại).', 'The bridge pushes every 5 minutes by default. The 24 h history lives in device RAM (lost on reboot).'],
+  br_note: ['Mặc định bridge gửi dữ liệu mỗi 5 phút. Token theo ngày (Codex) và gói cước (Claude) được đọc từ tài khoản nên khởi động lại không mất.', 'The bridge pushes every 5 minutes by default. Daily tokens (Codex) and the subscription (Claude) are read from the account, so a reboot loses nothing.'],
   sys_info: ['Thông tin thiết bị', 'Device information'], name: ['Tên', 'Name'], fw: ['Firmware', 'Firmware'], ip: ['Địa chỉ IP', 'IP address'], rssi: ['Sóng WiFi', 'WiFi signal'],
   uptime: ['Thời gian chạy', 'Uptime'], heap: ['RAM trống', 'Free heap'], dtime: ['Giờ thiết bị', 'Device time'], netmode: ['Chế độ mạng', 'Network mode'], sta: ['WiFi (trạm)', 'WiFi (station)'], ap: ['Điểm phát (AP)', 'Access point'],
   actions: ['Thao tác', 'Actions'], refresh: ['Làm mới dữ liệu ngay', 'Refresh data now'], reboot: ['Khởi động lại', 'Reboot'], factory: ['Khôi phục cài đặt gốc', 'Factory reset'],
@@ -102,7 +106,8 @@ const loc = () => lang === 'vi' ? 'vi-VN' : 'en-GB';
 
 /* ---------------- state ---------------- */
 let S = null, CFG = null, skew = 0, snap = '', firstStatus = true;
-const H = Object.create(null);
+const D = Object.create(null);
+const MAX_ACC = 2;                 // MAX_ACCOUNTS in src/app_state.h
 const accounts = () => S?.accounts || [];
 const accountById = id => accounts().find(a => a.id === id);
 const now = () => Date.now() / 1000 + skew;
@@ -349,18 +354,16 @@ function ringSvg(key) {
 function buildDash() {
   const root = $('#accountCards'), signature = JSON.stringify(accounts().map(a => [a.id,a.provider]));
   if (root.dataset.accounts === signature) return;
-  $$('.chart',root).forEach(c => ro && ro.unobserve(c));
   root.dataset.accounts = signature;
   root.innerHTML = accounts().map(a => {
     const k = a.id, p = PROV[a.provider];
     return `<article class="card prov" id="card-${k}" style="--c:${p.c};--c2:${p.c2}"><div class="ph"><span class="pi">${p.ico}</span><div class="pn"><h2></h2><small class="md"></small></div><span class="badge" hidden></span><span class="pill"></span></div>` +
       `<div class="login-cta" hidden><p></p><strong class="pending-code"></strong><button type="button" class="btn pri" data-login="${k}"></button></div><div class="rings">${ringSvg('five_hour')}${ringSvg('seven_day')}</div><div class="extra"></div>` +
-      `<div class="sec-h"><span data-i="hist24">${t('hist24')}</span><span class="legend"><i></i>5h<i class="d"></i>7d</span></div><div class="chart" id="ch-${k}"></div>` +
+      `<div class="det" id="det-${k}"></div>` +
       `<div class="pf"><span data-ago="0"></span><span class="err"></span></div></article>`;
   }).join('') || `<p class="muted" data-i="no_accounts">${t('no_accounts')}</p>`;
   translate(root);
-  $$('.chart',root).forEach(c => ro && ro.observe(c));
-  Object.keys(H).forEach(id => { if (!accountById(id)) delete H[id]; });
+  Object.keys(D).forEach(id => { if (!accountById(id)) delete D[id]; });
 }
 function setRing(r, w, base) {
   const p = w && w.pct != null && w.pct >= 0 ? Math.min(100, w.pct) : null, vl = r.querySelector('.vl'), b = r.querySelector('.gc b');
@@ -414,18 +417,42 @@ function renderProv(k) {
   el.querySelector('[data-ago]').dataset.ago = d.updated || 0;
   el.querySelector('.pf .err').textContent = d.error || '';
 }
-function renderHist(k) {
-  const h = H[k], el = $('#ch-' + k), d = accountById(k);
+const fmtTok = v => v >= 1e9 ? (v / 1e9).toFixed(2) + 'B' : v >= 1e6 ? (v / 1e6).toFixed(1) + 'M' : v >= 1e3 ? Math.round(v / 1e3) + 'K' : String(v || 0);
+const dayLbl = ts => new Date(ts * 1000).toLocaleDateString(loc(), { day: '2-digit', month: '2-digit', timeZone: 'UTC' });
+const BILLING = { stripe_subscription: 'Stripe', apple_subscription: 'App Store', google_play_subscription: 'Google Play' };
+function tokensHtml(tk) {
+  const head = `<div class="sec-h"><span>${t('tok30')}</span><span class="rd"></span></div>`;
+  if (!tk) return head + `<p class="muted">${t('tok_none')}</p>`;
+  const days = tk.daily || [], n = days.length, top = Math.max(1, ...days), sum = days.reduce((a, b) => a + b, 0);
+  const at = i => tk.end ? dayLbl(tk.end - (n - 1 - i) * 86400) : '--';
+  const tile = (lb, v) => `<div class="st"><small>${lb}</small><b>${v}</b></div>`;
+  let last = n - 1; while (last > 0 && !days[last]) last--;   // the "as of" date may have no bucket yet
+  return head + `<div class="tstats">${tile(t('tok_day', at(last)), fmtTok(days[last]))}${tile(t('tok_30'), fmtTok(sum))}${tile(t('tok_all'), fmtTok(tk.lifetime))}${tile(t('tok_streak'), tk.streak || 0)}</div>` +
+    `<div class="days">${days.map((v, i) => `<i data-v="${at(i)} · ${fmtTok(v)}" title="${at(i)} · ${fmtTok(v)}"><b style="height:${v ? Math.max(3, v / top * 100).toFixed(1) : 0}%"></b></i>`).join('')}</div>` +
+    `<div class="dx"><span>${at(0)}</span><span>${at(n - 1)}</span></div>`;
+}
+function planHtml(p) {
+  const head = `<div class="sec-h"><span>${t('sub_t')}</span></div>`;
+  if (!p) return head + `<p class="muted">${t('sub_none')}</p>`;
+  const row = (lb, v) => `<div><span>${lb}</span><b>${esc(v || '—')}</b></div>`;
+  const src = p.sources || [];
+  return head + `<div class="plan">${row(t('sub_plan'), p.tier)}${row(t('sub_status'), p.status === 'active' ? t('sub_active') : p.status)}` +
+    `${row(t('sub_since'), p.since ? new Date(p.since * 1000).toLocaleDateString(loc()) : '')}${row(t('sub_billing'), BILLING[p.billing] || p.billing)}` +
+    `${row(t('sub_extra'), p.extra_usage == null ? '' : t(p.extra_usage ? 'on' : 'off'))}</div>` +
+    (src.length ? `<div class="sec-h"><span>${t('sub_src')}</span></div><div class="extra">${src.map(s => `<div class="xb"><span class="lb">${esc(s.name)}</span><span></span><span class="v">${Math.round(s.share)}%</span><div class="bar"><i style="width:${Math.min(100, Math.max(0, +s.share || 0))}%"></i></div></div>`).join('')}</div>` : '');
+}
+function renderDetail(k) {
+  const x = D[k], el = $('#det-' + k), d = accountById(k);
   if (!d || !el) return;
-  const p = PROV[d.provider], tn = now(), th = thr(), interval = Number(h?.interval);
-  const span = interval > 0 ? interval * 96 : 86400;
-  const pts = ((h && h.points) || []).map(a => ({ t: a[0], v: [a[1] >= 0 ? a[1] : null, a[2] >= 0 ? a[2] : null] }));
-  chart(el, {
-    pts, t0: tn - span, t1: tn, y: [0, 100], ticks: [0, 25, 50, 75, 100], fy: v => v + '%', xStep: 6,
-    series: [{ c: p.c, area: 1, name: '5h' }, { c: p.c2, dash: 1, name: '7d' }],
-    guides: [{ v: th.w, c: '#F59E0B' }, { v: th.c, c: '#EF4444' }],
-    tip: q => `<b>${hm(q.t)}</b>` + tipRow(p.c, t('w5h'), q.v[0] == null ? '—' : q.v[0] + '%') + tipRow(p.c2, t('w7d'), q.v[1] == null ? '—' : q.v[1] + '%')
-  });
+  const html = d.provider === 'claude' ? planHtml(x && x.plan) : tokensHtml(x && x.tokens);
+  if (el._h === html) return;                  // keep the tapped-day readout between polls
+  el.innerHTML = el._h = html;
+  if (!el._bound && el.addEventListener) {
+    el._bound = 1;
+    const pick = e => { const b = e.target.closest('.days i'); if (b) el.querySelector('.rd').textContent = b.dataset.v; };
+    el.addEventListener('pointerover', pick);
+    el.addEventListener('pointerdown', pick);
+  }
 }
 const DIRS = { vi: ['B', 'ĐB', 'Đ', 'ĐN', 'N', 'TN', 'T', 'TB'], en: ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'] };
 const uvCol = u => u < 3 ? '#22C55E' : u < 6 ? '#EAB308' : u < 8 ? '#F97316' : u < 11 ? '#EF4444' : '#A855F7';
@@ -504,7 +531,7 @@ function renderAll() {
   $('#devName').textContent = d.name || 'AIQ Dash';
   document.title = (d.name || 'AIQ') + ' · Dash';
   $('#apBanner').hidden = !d.ap_mode;
-  buildDash(); accounts().forEach(a => { renderProv(a.id); renderHist(a.id); }); renderWx(); renderBridge(); renderSys(); tick();
+  buildDash(); accounts().forEach(a => { renderProv(a.id); renderDetail(a.id); }); renderWx(); renderBridge(); renderSys(); tick();
 }
 function tick() {
   tickAuth();
@@ -547,8 +574,8 @@ function buildSettings(list = []) {
       `<p class="hint push-only" data-i="push_h"></p><div class="direct-only"><p class="hint" data-i="direct_${a.provider}"></p>` + field('token','token','password','autocomplete="new-password" spellcheck="false" maxlength="8192"') + `<small data-i="mask_h"></small>` +
       (a.provider === 'codex' ? field('account_id','account_id','text','maxlength="128" spellcheck="false"') : '') + '</div></fieldset>';
   }).join('');
-  $('#addAccount').disabled = list.length >= 6;
-  $('#addProvider').disabled = list.length >= 6;
+  $('#addAccount').disabled = list.length >= MAX_ACC;
+  $('#addProvider').disabled = list.length >= MAX_ACC;
   translate($('#provSet'));
   $$('select.hours').forEach(s => { if (!s.options.length) s.innerHTML = Array.from({ length: 24 }, (_, h) => `<option value="${h}">${String(h).padStart(2, '0')}:00</option>`).join(''); });
 }
@@ -697,7 +724,7 @@ async function doFactory() {
 }
 async function doRefresh() {
   const b = $('#refreshBtn'); busy(b, 1);
-  try { await post('/api/refresh'); toast(t('refreshed')); setTimeout(loadStatus, 3000); setTimeout(() => { loadStatus(); loadHist(); }, 8000); } catch (e) { toast(t('fail', e.message), 1); }
+  try { await post('/api/refresh'); toast(t('refreshed')); setTimeout(loadStatus, 3000); setTimeout(() => { loadStatus(); loadDetail(); }, 8000); } catch (e) { toast(t('fail', e.message), 1); }
   busy(b, 0);
 }
 function copyCmd() {
@@ -859,11 +886,11 @@ async function loadStatus() {
     if (firstStatus) { firstStatus = false; if (S.device && S.device.ap_mode && (!location.hash || location.hash === '#dash')) go('settings'); }
   } catch (e) { setConn(false); }
 }
-async function loadHist() {
-  // Sequential requests keep the ESP32 response heap bounded with six accounts.
+async function loadDetail() {
+  // Sequential requests keep the ESP32 response heap bounded.
   for (const a of accounts()) {
-    try { H[a.id] = await get('/api/history?account=' + encodeURIComponent(a.id)); } catch (_) { delete H[a.id]; }
-    renderHist(a.id);
+    try { D[a.id] = await get('/api/detail?account=' + encodeURIComponent(a.id)); } catch (_) { delete D[a.id]; }
+    renderDetail(a.id);
   }
 }
 
@@ -895,7 +922,6 @@ function applyLang() {
   renderAuth();
   renderLogin();
   if (S) renderAll();
-  accounts().forEach(a => { H[a.id] && renderHist(a.id); });
   translate($('#accountCards'));
 }
 function setLang(l) { lang = l === 'en' ? 'en' : 'vi'; LS.set('aiq_lang', lang); applyLang(); if (S) setConn(true); }
@@ -924,7 +950,7 @@ function init() {
   f.addEventListener('submit', save);
   $('#addAccount').onclick = () => {
     const list = collect().accounts;
-    if (list.length >= 6) return;
+    if (list.length >= MAX_ACC) return;
     list.push({provider:$('#addProvider').value,label:'',enabled:true,mode:'push',interval_min:5,token:'',account_id:''});
     fillAccounts(list); formChanged();
   };
@@ -960,11 +986,11 @@ function init() {
   $('#logoutBtn').onclick = doLogout;
   $('#acctBtn').onclick = () => loggedIn ? doLogout() : go('settings');
 
-  Promise.all([loadSession(), loadStatus()]).then(() => { renderAll(); loadHist(); });
+  Promise.all([loadSession(), loadStatus()]).then(() => { renderAll(); loadDetail(); });
   let n = 0;
-  setInterval(() => { if (document.hidden || otaBusy) return; loadStatus(); if (++n % 6 === 0) loadHist(); }, 10000);
+  setInterval(() => { if (document.hidden || otaBusy) return; loadStatus(); if (++n % 6 === 0) loadDetail(); }, 10000);
   setInterval(tick, 1000);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) { loadStatus(); loadHist(); } });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { loadStatus(); loadDetail(); } });
 }
 function fixThr(el) {
   const w = $('.r-warn'), c = $('.r-crit');

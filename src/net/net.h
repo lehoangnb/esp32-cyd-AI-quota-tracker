@@ -4,7 +4,7 @@
 #include <ArduinoJson.h>
 
 // Start WiFi manager (STA / AP captive portal), NTP and the `net_task` (pinned to core 0) that
-// schedules weather + direct-mode quota fetches and history sampling. Call once from setup()
+// schedules weather + direct-mode quota fetches and account details. Call once from setup()
 // after config_load().
 void net_start();
 

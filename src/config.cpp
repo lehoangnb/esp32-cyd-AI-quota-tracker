@@ -139,7 +139,7 @@ bool config_merge_json(JsonVariantConst in, String* error) {
   AppConfig& c = g_config;
   String old_ssid = c.wifi_ssid, old_pass = c.wifi_pass;
   if(!in["accounts"].isUnbound()) {
-    if(!in["accounts"].is<JsonArrayConst>() || in["accounts"].size()>MAX_ACCOUNTS) return reject("accounts must contain 0..6 entries");
+    if(!in["accounts"].is<JsonArrayConst>() || in["accounts"].size()>MAX_ACCOUNTS) return reject("too many accounts");
     AccountCfg desired[MAX_ACCOUNTS];
     int n=0;
     for(JsonVariantConst entry : in["accounts"].as<JsonArrayConst>()) {
@@ -199,7 +199,7 @@ bool config_merge_json(JsonVariantConst in, String* error) {
       --c.account_n;
       c.accounts[c.account_n]=AccountCfg();
     }
-    // Move retained slots into the desired order, preserving quota/history and credentials.
+    // Move retained slots into the desired order, preserving quota/detail and credentials.
     for(int i=0;i<n;++i) {
       int old=account_find(desired[i].id);
       if(old<0) {
@@ -306,6 +306,9 @@ void config_load() {
     log_e("stored config invalid (%s), using defaults", e.c_str());
     return;
   }
+  // A config saved by a build with more slots keeps its first accounts instead of being rejected.
+  JsonArray stored = doc["accounts"].as<JsonArray>();
+  while (stored.size() > MAX_ACCOUNTS) stored.remove(stored.size() - 1);
   config_merge_json(doc.as<JsonVariantConst>());
 }
 

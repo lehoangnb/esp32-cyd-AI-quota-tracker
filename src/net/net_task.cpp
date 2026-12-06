@@ -9,10 +9,14 @@
 #include "auth.h"
 #include <WiFi.h>
 #include <time.h>
+#include <esp_task_wdt.h>
 
 #define NET_TASK_STACK  12288   // bytes; mbedTLS handshake + HTTPClient + ArduinoJson parser
 #define NET_TASK_PRIO   2
 #define NET_TASK_CORE   0
+// A verified TLS handshake is several seconds of CPU; with web requests on the same core it starves
+// IDLE0 past the default 5 s task watchdog and reboots the board.
+#define TASK_WDT_S      30
 
 static const uint32_t EPOCH_VALID = 1700000000UL;   // 2023-11 — anything earlier = not synced
 
@@ -96,7 +100,6 @@ static void net_task(void*) {
   bool was_up = false;
   uint32_t up_since = 0;
   bool synced = false;
-  uint32_t last_slot = 0;
 
   for (;;) {
     wifi_loop();
@@ -134,7 +137,7 @@ static void net_task(void*) {
       g_state.sys.time_synced = true;
       g_state.rev_sys++;
       // Data fetched before SNTP was stamped with time(nullptr) = seconds since boot. Rebase those
-      // stamps to real epoch and refetch once so relative resets/history use the real clock.
+      // stamps to real epoch and refetch once so relative resets use the real clock.
       uint32_t boot = millis() / 1000;
       auto rebase = [&](uint32_t& t) {
         if (!t || t >= EPOCH_VALID) return false;
@@ -177,14 +180,6 @@ static void net_task(void*) {
       }
     }
 
-    if (now) {
-      uint32_t slot = now / HIST_INTERVAL_S;
-      if (slot != last_slot) {
-        if (last_slot) history_sample_all(now);
-        last_slot = slot;
-      }
-    }
-
     vTaskDelay(pdMS_TO_TICKS(wifi_ap_active() ? 10 : 50));
   }
 }
@@ -194,6 +189,7 @@ void net_start() {
     StateGuard g;
     s_tz = config_get().timezone;
   }
+  esp_task_wdt_init(TASK_WDT_S, true);
   apply_tz(s_tz, false);       // local time works as soon as SNTP sets the clock
   xTaskCreatePinnedToCore(net_task, "net_task", NET_TASK_STACK, nullptr, NET_TASK_PRIO, nullptr, NET_TASK_CORE);
 }

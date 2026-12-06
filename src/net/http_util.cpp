@@ -1,30 +1,53 @@
 #include "http_util.h"
+#include "tls_roots.h"
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
+#include <esp_heap_caps.h>
 
-// Measured on the CYD: handshakes failed (BIGNUM/ECP/SSL alloc) when the WebUI was loading and
-// total free heap dipped; require headroom for the session plus concurrent web requests.
-static const uint32_t TLS_MIN_BLOCK = 36000;
-static const uint32_t TLS_MIN_FREE = 64000;
+// Gate on byte-addressable heap: ESP.getFreeHeap() also counts ~24 KB of IRAM that mbedTLS cannot
+// use. A verified handshake needs ~60 KB of it; the rest is headroom for concurrent web requests.
+static const uint32_t TLS_MIN_BLOCK = 32000;   // two ~17 KB buffers; boots often settle at 34.8 KB
+static const uint32_t TLS_MIN_FREE = 68000;
+static const uint32_t TLS_HEAP_CAPS = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+
+static uint32_t tls_free() { return heap_caps_get_free_size(TLS_HEAP_CAPS); }
+static uint32_t tls_block() { return heap_caps_get_largest_free_block(TLS_HEAP_CAPS); }
 
 bool tls_heap_ready(uint32_t wait_ms) {
   uint32_t t0 = millis();
   for (;;) {
-    if (ESP.getFreeHeap() >= TLS_MIN_FREE && ESP.getMaxAllocHeap() >= TLS_MIN_BLOCK) return true;
+    if (tls_free() >= TLS_MIN_FREE && tls_block() >= TLS_MIN_BLOCK) return true;
     if (millis() - t0 >= wait_ms) return false;
     vTaskDelay(pdMS_TO_TICKS(100));
   }
 }
 
+void tls_pin(WiFiClientSecure& client, bool rsa) {
+  client.setCACert(rsa ? AI_TLS_ROOTS_RSA : AI_TLS_ROOTS_EC);
+}
+
+static int get_json(const char* url, const HttpHeader* hdrs, size_t nhdrs, JsonDocument& doc,
+                    const JsonDocument& filter, char* err, size_t errlen, bool rsa, bool& untrusted);
+
 int https_get_json(const char* url, const HttpHeader* hdrs, size_t nhdrs,
                    JsonDocument& doc, const JsonDocument& filter, char* err, size_t errlen) {
+  bool untrusted = false;
+  int code = get_json(url, hdrs, nhdrs, doc, filter, err, errlen, false, untrusted);
+  if (untrusted) code = get_json(url, hdrs, nhdrs, doc, filter, err, errlen, true, untrusted);
+  return code;
+}
+
+static int get_json(const char* url, const HttpHeader* hdrs, size_t nhdrs, JsonDocument& doc,
+                    const JsonDocument& filter, char* err, size_t errlen, bool rsa, bool& untrusted) {
+  untrusted = false;
   err[0] = 0;
   if (!tls_heap_ready(3000)) {
-    snprintf(err, errlen, "low memory (%u/%u)", (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
+    snprintf(err, errlen, "low memory (%u/%u)", (unsigned)tls_free(), (unsigned)tls_block());
     return -100;
   }
   WiFiClientSecure client;
-  client.setInsecure();
+  if (!strncmp(url, "https://api.open-meteo.com/", 27)) client.setInsecure();   // public data, no secrets
+  else tls_pin(client, rsa);
   HTTPClient http;
   http.useHTTP10(true);          // no chunked encoding -> raw JSON on the stream
   http.setReuse(false);
@@ -42,7 +65,8 @@ int https_get_json(const char* url, const HttpHeader* hdrs, size_t nhdrs,
   if (code != 200) {
     if (code < 0) {
       char b[8]; int tls = client.lastError(b, sizeof(b));
-      if (tls) snprintf(err, errlen, "%s (tls -0x%04X)", HTTPClient::errorToString(code).c_str(), (unsigned)(-tls));
+      if (tls == TLS_ERR_CERT) { untrusted = !rsa; snprintf(err, errlen, "TLS cert not trusted"); }
+      else if (tls) snprintf(err, errlen, "%s (tls -0x%04X)", HTTPClient::errorToString(code).c_str(), (unsigned)(-tls));
       else snprintf(err, errlen, "%s", HTTPClient::errorToString(code).c_str());
     }
     else snprintf(err, errlen, "HTTP %d", code);

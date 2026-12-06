@@ -5,7 +5,9 @@
 
 #define FW_VERSION "1.2.0"
 
-#define MAX_ACCOUNTS 6
+#ifndef MAX_ACCOUNTS
+#define MAX_ACCOUNTS 2         // each slot costs static RAM in g_state and the UI snapshot
+#endif
 #define ACC_ID_LEN 13
 #define ACC_LABEL_LEN 17
 
@@ -58,21 +60,30 @@ struct QuotaData {
   uint8_t     extra_n = 0;
 };
 
-// ---------- History (24 h, 15-min samples; matches the 96-bucket TFT chart, keeps DRAM free for TLS) ----------
-#define HIST_N 96
-#define HIST_INTERVAL_S 900
+// ---------- Account detail (read from the account itself, so a reboot loses nothing) ----------
+#define USAGE_DAYS 30
+#define PLAN_SRC_N 4
 
-// RAM only (never persisted): omit two padding bytes per sample on a no-PSRAM ESP32.
-struct __attribute__((packed)) HistPoint { uint32_t t; int8_t p5; int8_t p7; };
-static_assert(sizeof(HistPoint)==6,"history sample must remain compact");   // pct rounded, -1 = unknown
+struct TokenStats {              // Codex profile: tokens per account, counted by the server
+  uint64_t lifetime = 0;
+  uint32_t updated = 0;          // epoch s of last successful read, 0 = none
+  uint32_t end = 0;              // 00:00 UTC of daily[USAGE_DAYS-1], 0 = no daily data
+  uint32_t peak = 0;             // best single day
+  uint16_t streak = 0;           // consecutive active days
+  uint32_t daily[USAGE_DAYS] = {};   // oldest first; days without activity are 0
+};
 
-struct HistoryRing {
-  HistPoint pts[HIST_N] = {};
-  uint16_t  head = 0;            // next write index
-  uint16_t  count = 0;
-  // Helpers implemented in app_state.cpp
-  void      push(uint32_t t, float p5, float p7);   // coalesces samples within the same 5-min slot
-  const HistPoint& at(uint16_t i) const;           // i = 0 oldest .. count-1 newest
+struct PlanSource { char name[16] = ""; float share = 0; };   // share of the 7-day usage, %
+
+struct PlanInfo {                // Claude subscription
+  uint32_t   updated = 0;        // epoch s, 0 = none
+  uint32_t   since = 0;          // subscription start, 0 = unknown
+  char       tier[16] = "";      // "Pro", "Max 5x"
+  char       status[16] = "";    // "active"
+  char       billing[24] = "";   // "stripe_subscription"
+  int8_t     extra_usage = -1;   // 1 on, 0 off, -1 unknown
+  uint8_t    src_n = 0;
+  PlanSource src[PLAN_SRC_N];
 };
 
 // ---------- System ----------
@@ -108,7 +119,8 @@ struct PendingLogin {
 
 struct AccountState {
   QuotaData quota;
-  HistoryRing history;
+  TokenStats tokens;
+  PlanInfo plan;
   AuthInfoLite auth;
   uint32_t rev = 0;
 };

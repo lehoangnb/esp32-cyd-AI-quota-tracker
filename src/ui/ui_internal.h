@@ -14,21 +14,12 @@ constexpr uint8_t UI_MAX_DOTS = 10;
 // Dirty bits passed to page update functions
 enum : uint32_t {
   DIRTY_WX    = 1u << 0,
-  DIRTY_ACC   = 1u << 1,   // any account quota/auth (+history or pending login)
+  DIRTY_ACC   = 1u << 1,   // any account quota/auth (+detail or pending login)
   DIRTY_ACCLIST = 1u << 2, // account order, identity, labels, enabled/mode
   DIRTY_SYS   = 1u << 3,
   DIRTY_CFG   = 1u << 4,
   DIRTY_TICK  = 1u << 5,   // 1 Hz: countdowns, "updated x ago", clock
-  DIRTY_HIST  = 1u << 6,   // history resampled (sliding window)
   DIRTY_ALL   = 0xFFFFFFFFu,
-};
-
-#define CHART_PTS 96          // 24 h / 15 min buckets (max of the 5-min samples in each bucket)
-
-struct UiHist {
-  int8_t  p5[CHART_PTS];      // -1 = no data
-  int8_t  p7[CHART_PTS];
-  uint8_t n_valid;
 };
 
 struct UiCfg {
@@ -50,7 +41,8 @@ struct UiCfg {
 struct AccountView {
   QuotaData quota;
   AuthInfoLite auth;
-  UiHist hist;
+  TokenStats tokens;
+  PlanInfo plan;
   char id[ACC_ID_LEN] = ""; // retain page identity across slot compaction/reorder
   char label[ACC_LABEL_LEN] = "";
   Provider provider = PROV_CLAUDE;

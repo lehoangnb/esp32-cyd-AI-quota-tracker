@@ -158,6 +158,20 @@ does not support that mode.
 
 Firmware limits respected by the bridge: label ≤15 chars, text ≤15, plan ≤15, error ≤47, max 4 extras.
 
+### Token statistics: `GET https://chatgpt.com/backend-api/wham/profiles/me`
+
+Same headers. Verified 2026-12-05 (HTTP 200, ~12 KB, Content-Length). The path comes from the official
+Codex `backend-client` (`get_token_usage_profile`). Used: `stats.lifetime_tokens`,
+`stats.peak_daily_tokens`, `stats.current_streak_days`, `stats.daily_usage_buckets[] = {start_date:
+"YYYY-MM-DD", tokens}` (only days with activity) and `metadata.stats_as_of`. `profile` holds personal
+data and is filtered out. Fetched every 30 min.
+
+Claude has no per-account token count. The detail card shows `GET /api/oauth/profile` →
+`organization.{organization_type, rate_limit_tier, subscription_status, billing_type,
+subscription_created_at, has_extra_usage_enabled}` (verified 2026-12-05; fetched every 6 h) and
+`seven_day_breakdown.rows[] = {display_name, percent}` from the usage response. No renewal date is
+returned.
+
 ## 3. Error push
 
 When fetching fails, the bridge sends only:
@@ -339,10 +353,21 @@ convenience; existing push/direct configs retain their behavior. Secrets are not
 The brief guarded NVS commits serialize logout/reset with rotation, rather than holding the mutex
 during any network I/O.
 
-Security limitation inherited from this project: `WiFiClientSecure::setInsecure()` disables TLS
-server certificate validation, including on token exchange/refresh. Auth blobs also use ordinary
-NVS, not flash encryption. Use a trusted LAN; production deployments should provision appropriate
-CA trust and enable secure storage. Logical logout removes the keys, not a forensic flash erase.
+TLS: all Claude / Codex requests, including token exchange and refresh, verify the certificate chain
+and host name against the roots in `src/net/tls_roots.h` (GTS R1/R4, ISRG X1/X2; hosts checked with
+`openssl s_client -CAfile` on 2026-12-05). The precompiled mbedTLS has no `MBEDTLS_HAVE_TIME_DATE`,
+so validity dates are not checked. A provider moving to another CA yields `TLS cert not trusted`
+until the root is added. Weather stays on `setInsecure()` (no secrets).
+
+RAM: a verified handshake peaks around 60 KB of byte-addressable heap (measured on cyd35r). Only the
+ECC roots (R4, X2) are parsed at first; the RSA roots (R1, X1) are tried if verification fails. A
+connection starts only with 68 KB free / 32 KB contiguous (`MALLOC_CAP_8BIT`; `ESP.getFreeHeap()`
+overstates this by the IRAM heap). OAuth connections that fail before sending are tried 3 times, and
+transport errors while polling the Codex device code keep the login pending. The task watchdog is
+raised to 30 s because a handshake plus web traffic can keep IDLE0 off core 0 for more than 5 s.
+
+ Auth blobs use ordinary
+NVS, not flash encryption. Production deployments should enable secure storage. Logical logout removes the keys, not a forensic flash erase.
 
 ### Exact REST shapes
 
