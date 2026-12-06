@@ -216,7 +216,7 @@ reported as `ok`. Extras: at most four `{label,pct,reset,text?}` entries. Weathe
    {"id":"claude","provider":"claude","label":"","enabled":true,"mode":"push","token":"","interval_min":5},
    {"id":"codex","provider":"codex","label":"","enabled":true,"mode":"push","token":"","account_id":"","interval_min":5}],
  "display":{"brightness":80,"auto_dim":true,"night_brightness":15,"night_start":23,"night_end":6,
-            "rotate_screens":true,"rotate_sec":15,"theme":"dark","lang":"vi","flip":false,
+            "rotate_screens":true,"rotate_sec":15,"theme":"dark","lang":"vi","flip":true,
             "acc_slide":true,"acc_slide_sec":6},
  "alerts":{"warn_pct":75,"crit_pct":90,"led":true}}
 ```

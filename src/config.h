@@ -29,7 +29,7 @@ struct DisplayCfg {
   uint8_t night_end = 6;
   bool    rotate_screens = true;
   uint16_t rotate_sec = 15;
-  bool    flip = false;            // rotate 180°
+  bool    flip = true;             // rotate 180° (default: flipped)
   String  theme = "dark";
   bool    vi = true;               // TFT language: "vi" | "en"
   bool acc_slide = true;

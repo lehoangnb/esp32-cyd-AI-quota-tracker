@@ -24,7 +24,7 @@
 
 // ---- Touch tuning ----
 #ifndef TOUCH_OFFSET_ROTATION
-#define TOUCH_OFFSET_ROTATION 0  // 0..7; only needed if no runtime calibration is stored
+#define TOUCH_OFFSET_ROTATION 2  // 0..7; 2 = 180° vs. the panel (this board mounts the touch layer inverted); unused with runtime calibration
 #endif
 // XPT2046 raw range (panel-native portrait axes). Runtime calibration (stored in NVS) overrides it.
 #ifndef TOUCH_X_MIN
