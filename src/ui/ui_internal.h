@@ -70,6 +70,7 @@ inline const char* tr(const char* en, const char* vi) { return g_ui.cfg.vi ? vi 
 // Navigation / misc (ui.cpp)
 void        ui_goto(uint8_t index, int dir, bool force = false);
 void        ui_request_calibration();            // deferred to ui_loop (outside LVGL)
+bool        ui_page_locked();                    // lock icon on the top bar: no automatic page/pair changes
 const char* ui_provider_name(Provider p);
 
 // Pages
